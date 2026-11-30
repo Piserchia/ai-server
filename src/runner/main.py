@@ -1018,11 +1018,24 @@ async def _process_job(job_id: uuid.UUID) -> None:
 
             # Account-state failures (lapsed login, enforcement hold) are
             # terminal: a bigger model fails on the same account, so the
-            # retry and the self-diagnose chain would only add failed jobs.
+            # escalation retry and its self-diagnose levels would only add
+            # failed jobs. (The events engine still counts these failures;
+            # its circuit breaker caps that at one self-diagnose per 30 min.)
+            # Level 3's task step runs here instead, or a plan task and its
+            # deferred dependents would never be failed.
             if not should_escalate(reason):
                 audit_log.append(str(job_id), "note",
                                  text=f"{reason} — account-state failure, not escalated")
                 log.warning("job failed on account state — not escalated", reason=reason)
+                try:
+                    await _fail_task_terminal(
+                        job,
+                        f"Task failed: {reason} (account state, not retried). "
+                        f"If this is a lapsed login, run `claude login` on the Mini. "
+                        f"Last error: {err_str[:300]}",
+                    )
+                except Exception:
+                    log.exception("task terminal step failed (non-fatal)")
                 return
 
             # Escalation: if the skill declares on_failure, enqueue a retry with
@@ -1196,6 +1209,28 @@ async def _verify_writeback(job: Job, result: dict) -> None:
     logger.info("write-back child job enqueued", parent=str(job.id), child=str(child.id))
 
 
+async def _fail_task_terminal(job: Job, text: str) -> None:
+    """Make a job's failure terminal for its task: cascade the failure to any
+    deferred dependents, mark the task failed and send the task card. No-op
+    for a job without a task. Shared by escalation's level 3 and the
+    account-state gate in `_process_job`, which never reaches level 3."""
+    if not job.task_id:
+        return
+    from src.models import TaskStatus
+    try:
+        from src.runner import plans as plans_mod
+        cascaded = await plans_mod.fail_dependents_of(job)
+        if cascaded:
+            logger.warning("failed deferred dependents", count=cascaded,
+                           job_id=str(job.id)[:8])
+    except Exception:
+        logger.exception("dependency cascade failed (non-fatal)")
+    # Routed through _set_task_status (updated_at + awaiting_since
+    # cleared) so the runner keeps one writer of tasks.status (A2).
+    await _set_task_status(job.task_id, TaskStatus.failed.value)
+    await _notify_task(job.task_id, "failed", text=text)
+
+
 async def _maybe_escalate(job: Job) -> None:
     """
     Multi-level escalation chain:
@@ -1209,25 +1244,12 @@ async def _maybe_escalate(job: Job) -> None:
 
     if current_level >= 3:
         # Terminal — cascade failure to any deferred dependents, notify user
-        if job.task_id:
-            from src.models import TaskStatus
-            try:
-                from src.runner import plans as plans_mod
-                cascaded = await plans_mod.fail_dependents_of(job)
-                if cascaded:
-                    logger.warning("failed deferred dependents", count=cascaded,
-                                   job_id=str(job.id)[:8])
-            except Exception:
-                logger.exception("dependency cascade failed (non-fatal)")
-            # Routed through _set_task_status (updated_at + awaiting_since
-            # cleared) so the runner keeps one writer of tasks.status (A2).
-            await _set_task_status(job.task_id, TaskStatus.failed.value)
-            await _notify_task(
-                job.task_id, "failed",
-                text=(f"Task failed after 3 escalation attempts. "
-                      f"Last error: {(job.error_message or 'unknown')[:300]}. "
-                      f"Reply to retry or /clear to abandon."),
-            )
+        await _fail_task_terminal(
+            job,
+            f"Task failed after 3 escalation attempts. "
+            f"Last error: {(job.error_message or 'unknown')[:300]}. "
+            f"Reply to retry or /clear to abandon.",
+        )
         return
 
     if current_level == 0:

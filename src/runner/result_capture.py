@@ -369,9 +369,11 @@ def capture_result_message(message: Any, *,
 def errored_without_work(capture: ResultCapture) -> bool:
     """The CLI reported an error and no tokens were consumed: no model turn
     ran, so any text the session holds is the CLI's own banner (e.g. "Not
-    logged in · Please run /login"), not work. Pure; the typed counterpart of
-    the banner regex for the is_error case (job 44c396ae, 2026-11-30)."""
-    return capture.is_error and capture.usage_empty
+    logged in · Please run /login"), not work. Zero API time is required too:
+    a missing usage dict also reads as empty, and API time proves a model call
+    ran. Pure; the typed counterpart of the banner regex for the is_error case
+    (job 44c396ae, 2026-11-30)."""
+    return capture.is_error and capture.usage_empty and (capture.duration_api_ms or 0) <= 0
 
 
 def derive_terminal_reason(capture: ResultCapture, *, banner_terminal: bool = False) -> str:

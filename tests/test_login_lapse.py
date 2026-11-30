@@ -50,6 +50,12 @@ class TestErroredWithoutWork:
         cap = ResultCapture(is_error=True, usage={"input_tokens": 900, "output_tokens": 40})
         assert errored_without_work(cap) is False
 
+    def test_error_with_absent_usage_but_api_time_is_not_no_work(self):
+        # capture_result_message turns a missing usage dict into {}, which
+        # reads as empty; API time proves a model call ran (review #2).
+        cap = ResultCapture(is_error=True, usage={}, duration_api_ms=1500)
+        assert errored_without_work(cap) is False
+
     def test_success_with_zero_usage_is_not_flagged_here(self):
         # Short chat replies can report all-zero usage; the empty-success
         # trap (served_model_violation) owns that shape, not this check.
@@ -134,3 +140,49 @@ class TestGenericFailureBranchGatesEscalation:
         src = ast.unparse(handler)
         assert "should_escalate(" in src
         assert src.index("should_escalate(") < src.rindex("_maybe_escalate(")
+
+    def test_account_state_gate_still_fails_the_task(self):
+        # The early return skips _maybe_escalate, whose level 3 is the only
+        # writer of a failed task + dependents cascade + task DM; the gate
+        # must run that terminal step itself or a plan task hangs (review #1).
+        tree = ast.parse(MAIN.read_text())
+        process_job = next(n for n in ast.walk(tree)
+                           if isinstance(n, ast.AsyncFunctionDef) and n.name == "_process_job")
+        gate = next(n for n in ast.walk(process_job)
+                    if isinstance(n, ast.If) and "should_escalate(" in ast.unparse(n.test))
+        assert "_fail_task_terminal(" in ast.unparse(gate)
+
+
+class TestFailTaskTerminal:
+    async def test_task_linked_job_cascades_fails_and_notifies(self, monkeypatch):
+        from src.runner import main, plans
+        calls = []
+
+        async def fake_cascade(job):
+            calls.append(("cascade", job.id))
+            return 1
+
+        async def fake_set(task_id, status):
+            calls.append(("status", task_id, status))
+
+        async def fake_notify(task_id, kind, **fields):
+            calls.append(("notify", task_id, kind, fields.get("text")))
+
+        monkeypatch.setattr(plans, "fail_dependents_of", fake_cascade)
+        monkeypatch.setattr(main, "_set_task_status", fake_set)
+        monkeypatch.setattr(main, "_notify_task", fake_notify)
+        job = SimpleNamespace(id="j1", task_id="t1")
+        await main._fail_task_terminal(job, "run claude login")
+        assert calls == [("cascade", "j1"), ("status", "t1", "failed"),
+                         ("notify", "t1", "failed", "run claude login")]
+
+    async def test_job_without_task_touches_nothing(self, monkeypatch):
+        from src.runner import main, plans
+
+        async def boom(*a, **k):
+            raise AssertionError("must not be called")
+
+        monkeypatch.setattr(plans, "fail_dependents_of", boom)
+        monkeypatch.setattr(main, "_set_task_status", boom)
+        monkeypatch.setattr(main, "_notify_task", boom)
+        await main._fail_task_terminal(SimpleNamespace(id="j2", task_id=None), "x")
