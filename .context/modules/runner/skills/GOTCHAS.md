@@ -11,35 +11,11 @@
 > This file is seeded empty. Claude sessions working in this module should
 > append here when they learn something reusable (see `.context/PROTOCOL.md`).
 
-## 2026-11-19 — Eval probes implemented as pytest tests rewrite their sealed artifacts every run
+## 2026-11-21 — A max_turns-killed job is recorded `completed` in the DB but pushed nothing
 
-Eval probes that are written as pytest tests will regenerate (overwrite) their expected/sealed output artifacts on every test run if the probe includes a "record" or "seal" step that fires unconditionally. This means a passing baseline can silently shift: the artifact gets updated to match the current (possibly regressed) output, and future runs compare against the new wrong baseline instead of the original. Always guard artifact writes behind an explicit `--record` flag or an environment variable so that the default test run is read-only against the sealed artifact.
+When the Claude SDK exhausts its `max_turns` budget mid-task, the runner catches the resulting exception and writes the job status as `completed` to the database. However, the job's actual work (code changes, commits, file writes) may never have been pushed or even committed — the agent was cut off before its finishing steps. Downstream consumers (audit log, task summaries, the Telegram notification) all see `completed` and assume success. Always check `TASK_COMPLETE` / `TASK_QUESTION` markers in the job's final message text; absence of either in a `completed` record is a strong signal the job was truncated. Future mitigation: treat max-turns exhaustion as a distinct terminal status (e.g. `truncated`) so callers can distinguish it from genuine completion.
 
-_Evidence: job `7b94afb3`_
-
-## 2026-11-17 — Shared `adapters/` package with `__init__.py` shadows project-local `adapters/` submodules
-
-When a shared top-level `adapters/` package (with an `__init__.py`) exists on `sys.path` alongside a project that also has its own `adapters/` submodule, Python's import system resolves `import adapters.foo` to the shared package first, silently ignoring the project-local version. This causes `ImportError` or wrong-class errors that are hard to trace because `import adapters` itself succeeds. The fix is to either rename one of the packages, use relative imports inside the project, or ensure the project-local path appears before the shared one in `sys.path`. Always audit `sys.path` order and check for `adapters/__init__.py` in any installed or editable package when debugging mysterious import failures in multi-package environments.
-
-_Evidence: job `b6801103`_
-
-## 2026-11-17 — venv created in wrong dir when cwd drifts into a package subdirectory
-
-When a job's working directory drifts into a subdirectory of a package (e.g. `src/runner/` instead of the repo root), running `python -m venv .venv` creates the virtual environment inside that subdirectory rather than the project root. Subsequent `pip install` and import paths then resolve against the wrong base, producing confusing "module not found" errors even though the package is installed. Always confirm `pwd` returns the repo root before creating or activating a venv; if cwd has drifted, `cd` back to root before any venv operation.
-
-_Evidence: job `2b41d7ec`_
-
-## 2026-11-02 — `git pull --rebase --no-fork-point` exits 129 — flag not accepted by git pull
-
-`git pull --rebase --no-fork-point` returns exit code 129 ("unknown option") because `--no-fork-point` is a flag for `git rebase` directly, not for `git pull --rebase`. Passing it via `git pull` causes an immediate failure with no rebase attempted. The fix is to run `git fetch origin` followed by `git rebase --no-fork-point origin/<branch>` as two separate commands, or simply omit `--no-fork-point` (the default fork-point behaviour is safe for most server-repo rebases).
-
-_Evidence: job `7087b527`_
-
-## 2026-11-02 — git rebase silently drops inherited unpushed commits in workspace clones
-
-In a workspace clone that inherits unpushed commits from its parent (e.g. via `git clone` of a canonical that is ahead of `origin/main`), running `git rebase origin/main` will silently drop those inherited commits — they are not in `origin/main` and are not part of the current branch's own work, so rebase treats them as already-applied and omits them. The result is a clone whose HEAD matches `origin/main` exactly, with no trace of the dropped commits in `git log`. Always check `git log --oneline origin/main..HEAD` before and after any rebase in a workspace clone; if the count drops unexpectedly, the missing commits were inherited from the canonical's dirty state. The safe recovery is to `git cherry-pick` the dropped SHAs back, or push the canonical's ahead commits to `origin/main` before cloning.
-
-_Evidence: job `fc94ca2d`_
+_Evidence: job `9e5047be`_
 
 ## 2026-11-01 — sed on a ledger file silently damages prior entries (stray address range)
 
@@ -135,98 +111,13 @@ The shell working directory set by one Bash tool call persists into all subseque
 _Evidence: job `d70e8605`_
 
 <!-- Append entries below this marker. Do not delete the marker. -->
-
-## 2026-11-19 — `mmcore budget --active-cycles` is per-bucket, not global
-
-The `--active-cycles` flag on `mmcore budget` enforces a concurrency limit per strategy bucket (e.g. per ticker or per timeframe), not across the entire portfolio run. A check that returns "at cap" for one bucket does not block dispatch for other buckets; each bucket's cap is evaluated independently. Callers that treat a single "at cap" response as a global stop signal will skip valid dispatches in unrelated buckets. Always iterate all buckets and check each independently before concluding that no new cycles can start.
-
-_Evidence: job `4895c70c`_
-
-## 2026-11-18 — Project-local `adapters/` package shadows shared `adapters/` when running pytest standalone
-
-When a project subdirectory contains its own `adapters/` package (e.g. `projects/atlas/adapters/`) and pytest is invoked from that subdirectory or with that path on `sys.path`, Python's import resolver picks up the local package before the shared server-level `adapters/`. Imports that work fine when the full server tree is on `PYTHONPATH` silently resolve to the wrong module, producing `AttributeError` or `ImportError` with no obvious cause. Always run pytest from the server root with `PYTHONPATH=.` (or via `pipenv run pytest` which loads the project-root `.env`), never from a project subdirectory. If a test must run standalone, explicitly remove the project path from `sys.path` before importing shared modules, or rename the project-local package to avoid the collision.
-
-_Evidence: job `921399d2`_
-
-## 2026-11-17 — Edit tool silently fails on workspace paths with spaces — use Read first
-
-The `Edit` tool requires that the file has been read in the current conversation before it can be used to modify it. On workspace paths that contain spaces (e.g. `/Users/alfredbot.ai.butler/Library/Application Support/ai-server/...`), attempting an `Edit` without a prior `Read` of the same path silently fails — the tool returns no error but the file is unchanged. Always call `Read` on the target file at least once before any `Edit` call in a session, especially on paths with spaces in directory components. This is a session-state requirement, not a filesystem permission issue: the tool tracks which files have been read and rejects edits to unread paths regardless of OS-level write access.
-
-_Evidence: job `718eda62`_
-
-## 2026-11-17 — Ungraded state/history records are invisible to the staleness checker
-
-The staleness checker queries only records that have been graded (i.e., have a non-NULL grade or score column). State and history rows that were written but never passed through the grading step are silently excluded from the staleness window, so a service that stopped grading — without stopping writes — will appear perpetually fresh even though its useful signal has gone dark. This creates a blind spot where `last_healthy_at` or equivalent timestamps keep advancing from ungraded inserts while the downstream consumer (the evaluator, the governor, the alert) sees nothing new. Always verify that the rows driving a staleness timestamp have also been graded before treating the timestamp as a live signal; add a secondary check on `MAX(graded_at)` in addition to `MAX(written_at)`.
-
-_Evidence: job `7190ae45`_
-
-## 2026-11-17 — Health-monitor file can freeze and silently report "status ok" during outages
-
-A health-monitor file (e.g. a JSON or text status file written by a periodic launchd job) can be frozen at its last-written value if the writer process stops during an outage. Any reader that checks only the file's contents — without also validating the file's modification time or the writer's liveness — will see a stale "status ok" and report false health. This pattern is especially dangerous when the monitor file is on a local filesystem rather than an external endpoint: a host outage stops both the writer and the reader simultaneously, so the stale file persists indefinitely after the host recovers unless the writer is explicitly restarted. Always pair a file-based health signal with a freshness check (`mtime` within N minutes) and verify the writer process is running; never treat file content alone as a live signal.
-
-_Evidence: job `88b0ec7d`_
-
-## 2026-11-18 — Host outage undetectable when watchdogs are launchd timers on the same host
-
-When both the service being monitored and its watchdog (healthcheck timer) run on the same machine, a full host outage (power loss, kernel panic, macOS forced restart) silences the watchdog simultaneously with the service. The healthcheck-all launchd timer stops firing, `last_healthy_at` ages past threshold, but the event is indistinguishable from the false-positive "timer missed a tick" class unless the host's uptime is checked. Any host-down incident will appear identical to a healthcheck-cadence slip until `sysctl kern.boottime` or `uptime` is inspected. For true outage detection, the watchdog must run off-host (e.g. an external HTTP monitor or a second machine) — a same-host launchd timer cannot survive the outage it is meant to detect.
-
-_Evidence: job `7dd5827f`_
-
-## 2026-11-17 — Pre-commit guard rejects heredoc commits containing forbidden words
-
-The runner's pre-commit guard scans the full text of a commit — including heredoc bodies passed via `git commit -m "$(cat <<'EOF' ... EOF)"` — for forbidden words (e.g. "password", "secret", "token", "kill"). When a job's commit message or a heredoc payload contains one of these words as a literal substring, the guard rejects the commit with a non-zero exit even though the content is not a secret. The symptom is a `git commit` that exits 1 with a "forbidden pattern" message and no commit object created. Workaround: rephrase the commit message to avoid the literal token (e.g. "auth credential" instead of "password"), or split the heredoc so the sensitive word never appears verbatim in the shell command. Do not use `--no-verify` to bypass the guard — investigate the false positive and rephrase instead.
-
-_Evidence: job `8adea35a`_
-
-## 2026-11-06 — Importing a prior cycle's script can dirty a G4-protected file if the script hard-codes a git-tracked output path
-
-When a session re-uses (imports or `exec`s) a script from a previous job cycle, that script may contain a hard-coded output path that points to a git-tracked file (e.g. a ledger, CHANGELOG, or skills file). Executing it writes to that path unconditionally, dirtying the working tree even if the current session's intent was read-only. The G4 write guard fires on the destination path, but only after the write has already occurred — the guard cannot prevent the dirty state, only flag it. Always audit any reused script for hard-coded output paths before executing it; prefer passing the output path as an argument or environment variable so the caller controls where writes land. If a script must hard-code a path, ensure it targets a scratch or ephemeral location, never a git-tracked file.
-
-_Evidence: job `c37f9957`_
-
-## 2026-11-05 — psql `created_at >= 'YYYY-MM-DD'` filters by session timezone, silently dropping UTC-midnight rows
-
-A bare date comparison like `WHERE created_at >= '2026-11-05'` in psql is interpreted in the session's local timezone (e.g. `America/New_York`), not UTC. Rows with `created_at` timestamps between UTC midnight and the local timezone offset are silently excluded — a job that completed at 00:30 UTC on 2026-11-05 (i.e. 19:30 EST on 2026-11-04) will not appear in a query filtered to `>= '2026-11-05'` from a US Eastern session. Always cast to UTC explicitly: `WHERE created_at >= '2026-11-05 00:00:00+00'` or `WHERE created_at >= '2026-11-05'::date AT TIME ZONE 'UTC'`. This affects any date-range audit sweep, job-count query, or rate-limit window that uses bare date literals.
-
-_Evidence: job `b575d7a9`_
-
-## 2026-11-05 — Running the push-gate test suite overwrites sealed evidence artifacts
-
-The push-gate test suite (`tests/test_pre_push_gate.py`) exercises real workspace clones and may invoke `git commit` and `git push` helpers against fixture paths. When `SERVER_ROOT` or `WORKSPACES_DIR` is not redirected to a scratch directory, these helpers resolve relative paths against the production checkout and can overwrite or truncate files that are meant to be sealed evidence (e.g., audit JSONL fixtures, sealed ledger snapshots). The symptom is a fixture or ledger file that silently loses trailing entries after a test run, with no test failure reported. Always run this suite with `SERVER_ROOT` and `WORKSPACES_DIR` pointed at a throwaway scratch tree (`PIPENV_DONT_LOAD_ENV=1 SERVER_ROOT=<scratch> WORKSPACES_DIR=<scratch>/workspaces pipenv run pytest tests/test_pre_push_gate.py`), and never run it in the production checkout.
-
-_Evidence: job `128108e8`_
-
-## 2026-11-04 — Turn-cap exhaustion records status=completed, silencing all alerts
-
-When a job hits the max_turns limit, the runner records `terminal_reason: "max_turns"` but sets `status = completed`. No gate, alert, or audit check fires — the job appears successful even if it produced zero deliverables.
-
-This is especially dangerous for jobs whose only deliverable is a final write/commit/push: if the job spends turns on drafting and dies one turn short of the append, nothing flags the failure.
-
-**Mitigation pattern**: In any job where the deliverable is a durable write (ledger entry, CHANGELOG, commit), perform that write **first** — before optional prose, before analysis polish, before anything that consumes turns but doesn't produce the deliverable. Treat entry length as the consumable the turn cap meters, not a style choice.
-
-**Detection gap**: The `status = completed` on a turn-capped job means the governor-dark incident class (auditor runs that land nothing) is invisible to downstream gates. A separate check on `terminal_reason == "max_turns" AND diff == empty` is needed to surface these.
-
-_Evidence: job `55bc0dd4`_
-
-## 2026-11-03 — code-review subagent returning without a VERDICT: line must be fully discarded
-
-A `code-review` subagent can return `completed` with a purely narrative final message ("I'll start by examining the repository state and the protocol.") and zero findings — even when an explicit output contract with a tool budget, narration ban, and VERDICT mandate was in the prompt. When this happens, discard the entire run: no observation, finding, or absence-of-finding from it may be used, and the relaunch must be disclosed out loud in the ledger. The two additions that turned the third-cycle relaunch from failure into a 9-call LGTM were: (a) stating the previous failure verbatim inside the new prompt, and (b) inverting the quality bar — "a thin report with an honest gap list is a PASS of your job; a thorough-looking report with no verdict is a FAIL." Budget the relaunch as the expected path (two invocations per review cycle), not as an anomaly.
-
-_Evidence: job `d65b401d`_
-
-## 2026-11-17 — Staleness clocks measure host uptime, not real wall-clock gaps, after extended server downtime
-
-After an extended server downtime (power loss, macOS forced restart, or prolonged sleep), staleness timestamps like `last_healthy_at` or `last_run_at` reflect the gap since the last successful write before the outage — not the gap since the host came back online. A service that was healthy at T=0, went offline for 8 hours, and resumed at T=8h will show 8h+ of staleness immediately on startup, even though it may be fully healthy right now. Any staleness threshold check (e.g. "unhealthy if >20 min") will fire spuriously for every tracked project/service on the first event-loop cycle after a long downtime. Always check host uptime (`sysctl kern.boottime` or `uptime`) before acting on a mass-staleness alert; if uptime < staleness age across all services simultaneously, the trigger is an artifact of the outage, not a live failure.
-
-_Evidence: job `5d0f6296`_
-
 <!-- APPEND_ENTRIES_ABOVE -->
 
-## 2026-11-17 — Dead healthcheck timer causes mass false-positive diagnose jobs for all service projects
+## 2026-11-21 — `max_turns`-killed jobs land as `status=completed`, not `failed`
 
-When the `healthcheck-all.sh` launchd timer stops firing (e.g. after a macOS sleep, a system update, or a failed `launchctl load`), `projects.last_healthy_at` ages past the 20-minute threshold for every service project simultaneously. The event loop's `_check_project_health` then enqueues a `self-diagnose` job for each stale project in the same cycle, saturating the job queue with false-positive diagnostics. The correct first diagnostic step is to check whether the healthcheck timer itself is running (`launchctl list | grep healthcheck`) before concluding any individual project is unhealthy. If the timer is dead, restart it with `launchctl kickstart -k gui/$(id -u)/com.aiserver.healthcheck-all` and wait one cycle before trusting `last_healthy_at`; do not act on the enqueued diagnose jobs until the timer is confirmed live.
+When the Claude CLI exhausts its `max_turns` budget, it exits cleanly and emits a normal `ResultMessage` — the runner records the job as `completed` and never triggers `on_failure` escalation. The symptom is a job whose summary ends mid-task ("Now run the full test suite:" or similar) with no commit or push, yet `jobs.status = completed` and `schedules.last_run_at` advances normally. The two-signal `is_api_terminal_summary` classifier does NOT catch this case because the summary is real prose with real usage. Detection: check `jobs.terminal_reason = 'max_turns'` (stamped by the executor when `ResultMessage.stop_reason == 'max_turns'`) or count `tool_use` events in the audit log — exactly `max_turns` events means the ceiling was hit. Mitigation: raise `max_turns` in the skill's frontmatter; reorder the skill so irreversible outputs (commit, push) happen before documentation/cleanup steps.
 
-_Evidence: job `f151b87e`_
+_Evidence: job `60c72485`_
 
 ## 2026-11-01 — Skill GOTCHAS.md lives in the workspace integration path, not the production ai-server path
 
@@ -1040,12 +931,17 @@ _Evidence: job `edaf7fec`_
 
 Owner ran runbook §5 (`timers-only`, then the full `install-launchd.sh`) and one hand `credential-canary.sh` on prod: **PASS** `ok served=claude-sonnet-4-6 api_ms=1430 tokens=19639` (telemetry `volumes/telemetry/credential_canary.json`). The runner restarted through E7's credential refusal and E8's alembic check (`LastExitStatus 0`). First week with Tier B: 182 `ok` / 21 `max_turns` / 1 `error`; zero `settings_override_observed` (bingo's hook never ran a job in the window), zero `result_stamp_failed`, no `utility_model_usage` row (the router/learning calls were single-model). The dev `commit-msg` guard has been armed in `~/Documents/repos/ai-server` since 2026-10-29.
 
-## 2026-11-19 — Scheduled/idle-triggered jobs never emit completion notifications
-
-Jobs dispatched by the scheduler or an idle trigger run with `created_by=scheduler` (or similar non-owner origin) and have no Telegram chat context, so the normal completion-notification path silently skips them. This means a scheduled job can fail or complete without any visible signal to the owner — the only record is the audit log entry. When debugging "why didn't I hear about X", check whether the job was owner-originated (telegram/web/cli) vs. autonomously dispatched; for scheduled jobs, rely on `volumes/audit_log/<job_id>.jsonl` and the `/status` command rather than expecting a push notification.
-
-_Evidence: job `94c87414`_
-
 ## 2026-11-17 — Same INV-9 class, still open: the `QuotaExhausted` requeue flips running→queued with no predicate
 
 Noted by the claim-guard review: `main._process_job`'s `QuotaExhausted` handler does `update(Job).where(Job.id == job_id).values(status='queued')` without a status predicate, so a `cancelled` stamped by `_cancel_listener` inside that window would be overwritten back to `queued` (and the job re-run). Pre-existing, narrow (a cancel racing a quota requeue), not fixed in the claim-guard commit. Fix shape: `.where(Job.id == job_id, Job.status == 'running')` + skip the RPUSH on rowcount 0.
+**Fixed 2026-11-20** exactly so (`tests/test_quota.py::TestQuotaRequeueIsGuarded`); the LPUSH now follows the flip.
+
+## 2026-11-20 — Last unguarded status write: `_cancel_listener`'s `cancelled` stamp
+
+With the claim (11-17) and both quota requeues (11-20) guarded, the one remaining `update(Job).where(Job.id == …)` with no status predicate on a job row is `_cancel_listener`'s `cancelled` stamp after `interrupt()` returns True. Window: a session that completes between `interrupt()` returning and the UPDATE committing gets stamped `cancelled` over `completed`. Narrow, and the user DID ask for a cancel, so the recorded state is arguably the one they wanted — recorded, not fixed. Fix shape if ever: `.where(Job.id == id, Job.status == 'running')`.
+
+## 2026-11-21 — Scheduler/system origin_channel jobs are never card-eligible — completion cards silently suppressed for all scheduled skills
+
+Jobs whose `origin_channel` is `system` (which includes every row inserted by the scheduler with `created_by = 'scheduler'`) are excluded from the outbox card-eligibility check by design — there is no Telegram chat or web session to deliver a completion card to. The practical consequence is that all scheduled skill completions (atlas-report, market-check, self-diagnose, etc.) produce no card, no matter how the skill is written or what the job's terminal state is. This is intentional suppression, not a bug, but it has caused confusion when debugging "why didn't I get a card for this job?". Before investigating a missing card, always check `jobs.origin_channel` first — if it is `system`, no card will ever be sent for that job.
+
+_Evidence: job `72fcf440`_

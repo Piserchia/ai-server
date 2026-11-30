@@ -1,17 +1,20 @@
 # Changelog: hosting
 
-## 2026-11-02 — atlas-evaluate runtime learnings: five GOTCHAS files extended; TROUBLESHOOTING.md writeback-bug status updated
+## 2026-11-20 — sportsbetting (Props) Caddy vhost config added
 
-**Agent task**: atlas-evaluate (fifteenth written run, job 985aca6b) — observed new cross-agent and governor-lane failure modes; appended learnings to skill GOTCHAS files; updated the known writeback-in-parent bug's status with confirmed recurrences.
+**Agent task**: self-diagnose for job 90d0b65c; Caddy config created as part of sportsbetting P2.1 registration.
 **Files changed**:
-- `docs/TROUBLESHOOTING.md` — updated "writeback triggers parent superpowers" section: status block extended from 2026-08-13 to "updated 2026-11-01", added recurrence table with five confirmed instances through 2026-11-01 (job `a3d40a1c` burned all 30 max_turns); two root causes remain unpatched.
-- `skills/atlas-evaluate/GOTCHAS.md` — five new entries: bare `[pipeline]` tag making backlog items unpickable by the builder; done-evidence UI clauses silently converting M effort to L; effort as a hard builder gate (not a ranking weight); `grep -c <module_name>` in scheduler logs not proving execution; per-agent GOTCHAS file cannot stop a cross-agent defect.
-- `skills/atlas-swing-evaluate/GOTCHAS.md` — two new entries: a sibling governor's cap-stop dirty-tree head-of-line blocks the lane; `status='completed'` + `terminal_reason='max_turns'` is the orphaned-write class and must not be committed by another lane; instruction to append learnings to server-side GOTCHAS when the atlas clone is dirty.
-- `skills/atlas-value-evaluate/GOTCHAS.md` — four new entries: "vacuous at N=0" understates a fully unfalsifiable gate (`gate()` returns `ok=True` unconditionally due to hardcoded `False` flag); blindness can be an ordering invariant, not a missing credential — check call sites; compare ledger `[G-` headers against `value.grades` DB rows at run start; `status='completed'` with `terminal_reason='error'` is how a dead governor reports success.
+- `Caddyfile.d/sportsbetting.conf` — new vhost config routing `props.chrispiserchia.com` to `localhost:8795`; matches the sportsbetting project registered at port 8795 in the projects registry.
 
-**Why**: The evaluator discovered new failure patterns during the 2026-11-02 run: a `matrix-sync` bug minted six gaps at `specced` (bypassing normal triage, including a fourth resurrection of a settled paid-only rejection); the deploy gate was green for the first time since 10-16 but a reviewed glossary definition is permanently shadowed by an unreviewed refresh-job write via `ON CONFLICT DO NOTHING`; and sibling governor `atlas-trader-evaluate` died before commit, leaving a dirty atlas clone that blocked the next swing-evaluate slot. Each failure mode was appended to the relevant skill's GOTCHAS immediately on discovery.
-**Side effects**: None — GOTCHAS files are documentation only; sync-learnings publishes to `origin/runtime-learnings` hourly.
-**Gotchas discovered**: See `skills/atlas-swing-evaluate/GOTCHAS.md` — sibling dirty-tree head-of-line is a new class; the only correct response is STOP + hand the owner a one-line unblock.
+**Why**: The sportsbetting project (Props) was registered as a new hosted service (see commit `94671ef`). The Caddy reverse-proxy config was created to serve it under its public domain, mirroring the same pattern as `moneymachine.conf`.
+
+**Side effects**: Caddy must reload to pick up the new vhost (`caddy reload` or launchd restart).
+
+**Gotchas discovered**: None.
+
+## 2026-11-17 — D6 first half landed: MISSION §M items 9–10; the dev guard's list matches
+
+- `MISSION.md` §M (protected; owner-run commit `090e1e8` with the `Approved-Protected-Path: ap-d6-20261117` trailer — the first use of E9's mechanism) gains item 9 (the two tracked `.claude/settings*.json` files, the settings channel E1 refuses from) and item 10 (`scripts/install-dev-hooks.sh`, the guard and its path list). `PROTECTED_PATTERNS` gained the same three paths in that commit, so `test_the_list_is_missions_list` stays two-way green. From here on, editing either settings file or the guard in the dev repo needs the trailer. Re-arm with `bash scripts/install-dev-hooks.sh install` after pulling.
 
 ## 2026-10-29 — moneymachine Caddy vhost config added; AGENTS.md bootstrapped; skill GOTCHAS files created
 
@@ -292,6 +295,13 @@ schedule rows; `resolve_session_timeout` in `runner/main.py` reads it.
   QUARANTINED.md; owner may delete.
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
+
+## 2026-11-20 — deploy autopilot dispatches to the FRONT of the queue (LPUSH)
+
+**Agent task**: follow-up to the 11-17 deploy of `a98894f`, which the autopilot dispatched at 15:28 and prod ran at 21:54 — behind a 37-schedule reboot catch-up and a 40-job `atlas-report` fan-out (position 21 of 60, two workers, ~3 min median).
+**Files changed**: `scripts/healthcheck-all.sh` `check_deploy_pending` — `redis-cli lpush jobs:queue` (was `rpush`); failure-path messages say LPUSH. `tests/test_scripts_syntax.py::test_autopilot_dispatch_goes_to_the_front_of_the_queue` pins it.
+**Why**: a deploy carries fixes for the very jobs queued behind it; the quiet window (tip ≥ 10 min old), the 30-min cooldown and the "no deploy machinery in flight" check are unchanged, so this only reorders, never adds, dispatches.
+**Side effects**: `server-deploy` restarts the runner mid-backlog more often — that path already reconciles orphans on startup. Front-of-queue writers are now three: the two quota requeues (INV-12 global + per-provider `rate_limited`) and this.
 
 ## 2026-10-22 — Whole-tier review applied: `.project`-matched venv in the three timer scripts, backup PARTIAL/trap/pg_database, drill WARNs + quoted identifier, `uninstall` removes the timers
 
