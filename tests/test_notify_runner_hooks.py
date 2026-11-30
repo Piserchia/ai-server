@@ -501,10 +501,15 @@ def test_the_literal_lives_in_the_chokepoint():
 
 
 def test_escalation_l3_routes_through_the_chokepoint():
+    # Level 3's task step lives in _fail_task_terminal since 2026-11-30 (shared
+    # with the account-state gate); _maybe_escalate must still call it.
     node = _func("_maybe_escalate")
     src = ast.unparse(node)
     assert "import redis as _redis" not in src and "_redis" not in src
-    types = [ast.unparse(c.args[1]) for c in _notify_calls(node)]
+    assert "_fail_task_terminal(" in src
+    helper = _func("_fail_task_terminal")
+    assert "_redis" not in ast.unparse(helper)
+    types = [ast.unparse(c.args[1]) for c in _notify_calls(helper)]
     assert "'failed'" in types
 
 
