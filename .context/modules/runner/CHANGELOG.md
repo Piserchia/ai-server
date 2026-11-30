@@ -2,6 +2,13 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-11-30 — a lapsed login fails the job instead of recording it `completed`; account-state failures are not escalated
+
+**Agent task**: owner-requested fix after the 2026-11-23 → 11-30 login lapse (every job for a week, all 44 schedule rows, recorded `completed` with `terminal_reason=error`; flag job 44c396ae, atlas-cio).
+**Files changed**: `src/runner/result_capture.py` — `errored_without_work(capture)` (pure: `is_error` AND all-zero usage, so no model turn ran and any text is the CLI's own banner); `_LOGIN_SIGNAL_RE` + a `terminal_reason_for_exception` branch mapping the session's own raise text with "not logged in" / "please run /login" to `auth_expired`; `NO_ESCALATE_REASONS = {auth_expired} ∪ ENFORCEMENT_CATEGORIES` + `should_escalate(reason)`. `src/runner/session.py` — `_run_in_process` raises `session error (<subtype>): <text>` when the session errored with no text OR `errored_without_work` (the text falls back to the joined text blocks when `result` is empty). `src/runner/main.py` — the generic `except Exception` branch (Anthropic lane) skips `_maybe_escalate` when `should_escalate(reason)` is False and writes an audit `note`. `tests/test_login_lapse.py` (new, 16: the predicate both ways, the login mapping incl. an un-anchored `gh` "not logged in" staying `error`, `should_escalate` for all four account-state reasons and four ordinary ones, the verbatim 44c396ae shape driven through a fake SDK client, and an AST pin that the generic handler consults `should_escalate` before `_maybe_escalate`).
+**Why**: the parity check was "is_error AND no text", and the CLI's "Not logged in · Please run /login" banner is text, so a lapsed login read as success everywhere: the schedule table, `schedule-monitor` ("OK 44 schedules") and the manager reports. Only the credential canary saw it. Not escalating account-state failures keeps one outage from turning every job into a retry at the `on_failure` model plus a self-diagnose, all failing on the same banner. The existing events circuit breaker still caps self-diagnose spawning (one per 30 min on a shared signature).
+**Side effects**: during a future login lapse each job now ends `failed` with `terminal_reason=auth_expired`, so `schedule-monitor`'s FAILURE_STREAK and the failed-job DMs fire. Expect one DM per job during an outage. Rows recorded 2026-11-23 → 11-30 stay `completed` (history not rewritten); read `terminal_reason`/`cost_usd_list` for that window.
+
 ## 2026-11-20 — INV-9: the QuotaExhausted requeue is a guarded running→queued flip, pushed after it wins
 
 **Agent task**: the "same INV-9 class, still open" item the claim-guard review recorded (GOTCHAS 2026-11-17).

@@ -69,7 +69,7 @@ from src.runner.review import (
     run_code_review,
 )
 from src.runner import delivery, quota, session as session_mod, writeback
-from src.runner.result_capture import terminal_reason_for_exception, usage_columns
+from src.runner.result_capture import should_escalate, terminal_reason_for_exception, usage_columns
 
 logger = structlog.get_logger()
 _shutdown = asyncio.Event()
@@ -1015,6 +1015,15 @@ async def _process_job(job_id: uuid.UUID) -> None:
         else:
             await _finish_job(job_id, JobStatus.failed, error=err_str,
                               terminal_reason=reason)
+
+            # Account-state failures (lapsed login, enforcement hold) are
+            # terminal: a bigger model fails on the same account, so the
+            # retry and the self-diagnose chain would only add failed jobs.
+            if not should_escalate(reason):
+                audit_log.append(str(job_id), "note",
+                                 text=f"{reason} — account-state failure, not escalated")
+                log.warning("job failed on account state — not escalated", reason=reason)
+                return
 
             # Escalation: if the skill declares on_failure, enqueue a retry with
             # the escalated model/effort. One level only, guarded by a payload flag.

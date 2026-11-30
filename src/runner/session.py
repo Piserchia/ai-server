@@ -81,6 +81,7 @@ from src.runner.result_capture import (
     capture_result_message,
     cli_version_column,
     derive_terminal_reason,
+    errored_without_work,
     result_columns,
     served_model_violation,
     usage_columns,
@@ -2238,14 +2239,17 @@ async def _run_in_process(
                             raise quota.QuotaExhausted(reset_at, reason=err_text[:500],
                                                        source="estimated")
                         # Fail loudly when the session errored AND produced no
-                        # usable text (parity with the removed container lane).
-                        # The api_retry category rides in the text so
-                        # terminal_reason_for_exception maps it (B2).
-                        if not final_text_chunks:
+                        # usable text (parity with the removed container lane),
+                        # or errored without consuming a token: then the only
+                        # text is the CLI's own banner ("Not logged in · Please
+                        # run /login" recorded a week of jobs `completed`,
+                        # 2026-11-30). The api_retry category rides in the
+                        # text so terminal_reason_for_exception maps it (B2).
+                        if not final_text_chunks or errored_without_work(capture):
                             raise RuntimeError(
                                 f"session error ({capture.subtype}"
                                 f"{f'; api_retry {api_retry_error}' if api_retry_error else ''}): "
-                                f"{err_text[:500] or 'no output'}"
+                                f"{(err_text or ' '.join(final_text_chunks))[:500] or 'no output'}"
                             )
 
         summary_text = "\n".join(final_text_chunks).strip()
