@@ -427,7 +427,7 @@ grep -A 5 "${JOB_ID:0:8}" volumes/logs/runner.log | head -40
 
 ### Root cause #1: Claude Code CLI not logged in
 
-**Diagnostic**: audit log shows `job_failed` within 1–2 seconds with error mentioning auth/credentials.
+**Diagnostic**: audit log shows `job_failed` within 1–2 seconds with error mentioning auth/credentials. Since 2026-11-30 the job ends `failed` with `terminal_reason=auth_expired` and error text `session error (…): Not logged in · Please run /login`, and it is not escalated. The credential canary (`volumes/logs/credential-canary.log`, daily 06:50) also reports `verdict rc=2` and DMs you. **Before 2026-11-30 the same lapse recorded every job `completed`** (with `terminal_reason=error`, 1 turn, $0). For rows from 2026-11-23 → 11-30, read `terminal_reason` and `cost_usd_list`, not `status`.
 
 **Fix**:
 ```bash
@@ -437,10 +437,11 @@ claude login
 claude --version   # verify it prints something
 ```
 
-After login, restart the runner:
+After login, restart the runner (launchd owns it; `scripts/run.sh` refuses `start`/`restart` when the launchd units exist):
 ```bash
-bash scripts/run.sh restart
+launchctl kickstart -k gui/$UID/com.assistant.runner
 ```
+Then confirm with the canary: `pipenv run python -m src.runner.credential_canary` (exit 0 = PASS).
 
 ### Root cause #2: `ANTHROPIC_API_KEY` leaked into the environment
 

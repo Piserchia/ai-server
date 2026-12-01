@@ -70,11 +70,19 @@ API_RETRY_TO_TERMINAL: dict[str, str] = {
 ENFORCEMENT_CATEGORIES: frozenset[str] = frozenset(
     {"account_on_hold", "oauth_revoked", "billing_error"})
 
+# Account-state failures: no model or effort change can fix a lapsed login or
+# an enforcement hold, so `_process_job` does not escalate them (a lapsed
+# login once turned every job into a retry chain plus a self-diagnose, all
+# failing on the same banner — 2026-11-30).
+NO_ESCALATE_REASONS: frozenset[str] = frozenset({"auth_expired"}) | ENFORCEMENT_CATEGORIES
+
 # terminal_reason_for_exception anchors: the `api_retry <category>` token the
 # session's raise text carries, and the word-bounded auth signals (the Codex
 # lane's `classify_error` uses the same discipline).
 _API_RETRY_IN_TEXT = re.compile(r"\bapi_retry ([a-z_]+)")
 _AUTH_SIGNAL_RE = re.compile(r"\b401\b|\b403\b|\bexpired\b|unauthori[sz]ed")
+# The bundled CLI's lapsed-login banner ("Not logged in · Please run /login").
+_LOGIN_SIGNAL_RE = re.compile(r"\bnot logged in\b|please run /login\b")
 
 _USAGE_TOKEN_KEYS: tuple[str, ...] = (
     "input_tokens",
@@ -358,6 +366,16 @@ def capture_result_message(message: Any, *,
     )
 
 
+def errored_without_work(capture: ResultCapture) -> bool:
+    """The CLI reported an error and no tokens were consumed: no model turn
+    ran, so any text the session holds is the CLI's own banner (e.g. "Not
+    logged in · Please run /login"), not work. Zero API time is required too:
+    a missing usage dict also reads as empty, and API time proves a model call
+    ran. Pure; the typed counterpart of the banner regex for the is_error case
+    (job 44c396ae, 2026-11-30)."""
+    return capture.is_error and capture.usage_empty and (capture.duration_api_ms or 0) <= 0
+
+
 def derive_terminal_reason(capture: ResultCapture, *, banner_terminal: bool = False) -> str:
     """Typed terminal reason for the ANTHROPIC lane (the Codex lane keeps
     `ExecResult.terminal_reason`). `banner_terminal` is
@@ -504,4 +522,13 @@ def terminal_reason_for_exception(exc: BaseException) -> str:
     # creation is infrastructure, not an expired login).
     if text.startswith("session error") and "auth" in text and _AUTH_SIGNAL_RE.search(text):
         return "auth_expired"
+    if text.startswith("session error") and _LOGIN_SIGNAL_RE.search(text):
+        return "auth_expired"
     return "error"
+
+
+def should_escalate(terminal_reason: str) -> bool:
+    """False for account-state failures (NO_ESCALATE_REASONS): a bigger model
+    hits the same lapsed login or hold, so the retry and the self-diagnose
+    chain would only add failed jobs."""
+    return terminal_reason not in NO_ESCALATE_REASONS
