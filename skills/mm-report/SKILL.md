@@ -9,7 +9,7 @@ escalation:
     effort: high
 permission_mode: bypassPermissions
 required_tools: [Read, Write, Edit, Bash, Glob, Grep]
-max_turns: 40
+max_turns: 90
 isolation: workspace
 role: worker
 division: moneymachine
@@ -50,8 +50,10 @@ Binding docs: `company/officers/report.md` (read FIRST), `company/LOOP.md`
    a stale tree is a duplicate).
 1. **Interpreter + timer.** `python3.12 -m venv .venv && .venv/bin/pip
    install -q pytest pyyaml`; `date +%s > /tmp/mm-stage-start-<id8>`.
-   Seal and close out at 45 min; reserve ~15 turns for close-out. Never
-   `python`/`python3`.
+   The turn cap is 90 and you cannot see your turn count — "reserve turns"
+   is not a plan. The 30-minute session timeout is the real seal, and the
+   memo commit (step 8a) is pushed BEFORE any housekeeping, so a run that
+   dies late has still delivered the week's record. Never `python`/`python3`.
 2. **Preflight.** `PYTHONPATH=shared .venv/bin/python -m mmcore preflight`
    (no bucket — you are company-scoped; do not pipe it through `tail`, that
    replaces its exit code with tail's). Non-zero exit → one-line summary
@@ -107,22 +109,24 @@ Binding docs: `company/officers/report.md` (read FIRST), `company/LOOP.md`
    from every `buckets/<b>/evaluation/LEDGER.md` (if any); (5) asks waiting
    on the owner — the CEO's `ASK-OWNER:` lines, open `DECISION-REQUEST`
    entries, D0–D8 from `docs/OWNER.md` still open; (6) `[system]` items
-   proposed/adopted from every `BACKLOG.md`; (7) spend — token counts from
-   each week job's `job_completed` event (with
-   `SERVER_ROOT="${SERVER_ROOT:-$HOME/Library/Application Support/ai-server}"`
-   set first: `grep -h '"job_completed"'
-   "$SERVER_ROOT/volumes/audit_log/<id8>"*.jsonl`), list-equivalent dollars
-   recomputed the way `docs/superpowers/specs/2026-10-05-observability-and-
-   trading-unblock-design.md` §2.5 does (read it; never invent a rate),
-   against the structural ceiling of 23 jobs/week (the mmcore report
-   skeleton prints it; never restate the number). Stage jobs dispatched
+   proposed/adopted from every `BACKLOG.md`; (7) spend — ONE query, the
+   runner's own list-rate stamp (`jobs.cost_usd_list`, written at job end
+   by `src/runner/pricing.py` since 2026-10-28 — the §2.5 number, already
+   computed; do not re-price audit `usage` dicts by hand):
+   `psql assistant -tAc "SELECT kind, count(*), round(sum(coalesce(cost_usd_list,0))::numeric,2) AS usd, count(*) FILTER (WHERE cost_usd_list IS NULL) AS unpriced FROM jobs WHERE kind ~ '^mm-' AND created_at > now() - interval '7 days' GROUP BY kind ORDER BY kind"`
+   — `unpriced` rows are a memo line ("N jobs unpriced"), never an
+   estimate — against the structural ceiling of 23 jobs/week (the mmcore
+   report skeleton prints it; never restate the number). Stage jobs dispatched
    today appear in next week's memo — say so rather than guessing.
 7. **Monthly scoreboard** — on the first Saturday of a month only:
    `reports/monthly/<YYYY-MM>.md` via `PYTHONPATH=shared .venv/bin/python
    -m mmcore report monthly --month <YYYY-MM> --jobs-csv <jobs.csv>
    --usage-csv <usage.csv> --out reports/monthly/<YYYY-MM>.md`, the two
-   CSVs produced by the psql `\copy` query and the audit-usage flatten the
-   handbook pins (write them under `/tmp/mm-<id8>/`); add the top three
+   CSVs produced by the two psql `\copy` queries the handbook pins
+   (`usage.csv`'s `usd` column IS `jobs.cost_usd_list`; no audit-log
+   flatten; `mkdir -p /tmp/mm-<id8>` first and `\copy … TO
+   '/tmp/mm-<id8>/<name>.csv'` with the absolute path — a relative `TO`
+   drops the CSV in the repo root and fails the 8a surface check); add the top three
    lessons from `company/LESSONS.md` + bucket `LESSONS.md` and the
    cap-stall rate (summaries saying "cap-stalled"). This is the owner's D3
    input — numbers from files and rows, never from memory.
@@ -130,25 +134,39 @@ Binding docs: `company/officers/report.md` (read FIRST), `company/LOOP.md`
    `reports/weekly/<most recent Saturday>.md` is missing — then build it
    per 4–6 for that Saturday. Read the memo, answer in ≤ 8 sentences
    (headline, scoreboard one-liners, asks), commit only if you rebuilt.
-9. **Gates.** `PYTHONPATH=shared .venv/bin/python -m pytest shared/tests
-   -q` green; `git diff | grep -iE 'api[_-]?key|token|secret|password'`
-   empty beyond documented mentions; `.context/CHANGELOG.md` entry for this
-   run; ONE commit with footers `MM-Cycle: <YYYY-Www>` (the ISO week, e.g.
-   `MM-Cycle: 2026-W43`) + `Job: <id8>`.
-   A red tripwire → nothing is pushed; say so; the governor files the
-   `[system]` item.
-10. **Push.** `git pull --rebase origin main && git push origin main`; on
-    reject rebase and retry ONCE; still failing → report the divergence
-    (`git log --oneline origin/main..HEAD` and the reverse) and stop. Never
-    force-push. There is no dispatch step: this skill ends at the push.
+8a. **Memo commit — gate it, push it, BEFORE any housekeeping.** This is
+   the week's record; nothing else you do this run matters if it is not
+   on `origin/main`. Gates: `PYTHONPATH=shared .venv/bin/python -m pytest
+   shared/tests -q` green; `git diff | grep -iE
+   'api[_-]?key|token|secret|password'` empty beyond documented mentions;
+   `git status --porcelain` shows ONLY `company/LEDGER.md`,
+   `company/LESSONS.md` and `reports/**` (anything else → abort and
+   report). Commit `report(company): <YYYY-Www> memo …` with footers
+   `MM-Cycle: <YYYY-Www>` (the ISO week, e.g. `MM-Cycle: 2026-W43`) +
+   `Job: <id8>`; then `git pull --rebase origin main && git push origin
+   main`; on reject rebase and retry ONCE; still failing → report the
+   divergence (`git log --oneline origin/main..HEAD` and the reverse) and
+   stop with `hard-stop`. Never force-push. A red tripwire → nothing is
+   pushed; say so; the governor files the `[system]` item.
+9. **Housekeeping commit.** Only now: the `.context/CHANGELOG.md` entry for
+   this run and `skills/GOTCHAS.md` when you learned something. A second
+   commit, same footers, pushed the same way (`git pull --rebase origin
+   main && git push origin main`, one retry). If the run dies between the
+   two pushes the memo is already safe and the CHANGELOG entry is owed by
+   the next run — say so there. There is no dispatch step: this skill ends
+   at the second push.
 
 ## Write surface
 
-`company/LEDGER.md` (append only, via `mmcore ledger append --company`),
-`reports/weekly/<Saturday>.md`, `reports/monthly/<YYYY-MM>.md`,
-`.context/CHANGELOG.md` (one entry per run), `skills/GOTCHAS.md` (project
-gotchas, when you learn one). Nothing else — anything else in `git status`
-before the commit → abort and report.
+Two commits, two surfaces, each checked with `git status --porcelain`
+before its own commit; anything outside the surface → abort and report.
+- **Memo commit (8a):** `company/LEDGER.md` (append only, via `mmcore
+  ledger append --company`), `company/LESSONS.md` (the cross-bucket LESSON
+  copy), `reports/weekly/<Saturday>.md`, `reports/monthly/<YYYY-MM>.md`.
+- **Housekeeping commit (9):** `.context/CHANGELOG.md` (one entry per
+  run), `skills/GOTCHAS.md` (project gotchas, when you learn one).
+Scratch files (`/tmp/mm-<id8>/…`) never live in the clone — a CSV left in
+the repo root fails the 8a surface check.
 
 ## Forbidden
 
@@ -170,8 +188,10 @@ Final text (§8.6): first line `mm-report company <YYYY-Www> <outcome>`
 where outcome is the handbook's enumeration, quoted verbatim:
 `memo-committed | memo-committed+ceo-failed | latest-answered | hard-stop`
 (`memo-committed+ceo-failed` = the memo was pushed with a `CEO FAILED` /
-`CEO DARK` headline; `hard-stop` = preflight red, an unknown `mode`, or a
-push rejected twice); then ≤8
+`CEO DARK` headline; `hard-stop` = preflight red, an unknown `mode`, or the
+MEMO push rejected twice — a housekeeping push that fails after the memo
+has landed is still `memo-committed`, with one sentence saying the
+CHANGELOG entry is owed); then ≤8
 sentences: the CEO headline, C-ids recorded, memo path and commit sha,
 graduation offers and owner asks, the monthly file if written. When
 task-linked (the Telegram pull — `latest`, or any `/task`-originated run),
@@ -187,9 +207,15 @@ lines are the known cost of the pull.
 - `python3` in runner sessions is Apple 3.9.6; `python3.12` is the
   ai-server venv's 3.12 — create the per-job venv with it and run
   everything through `.venv/bin/python`.
-- `max_turns` exhaustion is recorded as *completed* and deletes the
-  workspace: push the memo before the reserve, not after; a memo that
-  exists only in a deleted workspace was never written.
+- **2 of the first 4 runs died at `max_turns: 40` (2026-10-31, 2026-11-17).**
+  The procedure is 48–53 tool calls; the cap sat inside that band. 10-31
+  (74db8365) pushed the W44 memo at minute 8 and died in housekeeping
+  (summary lost); 11-17 (88b0ec7d) had the W46 memo and every ledger entry
+  written and the gates green, then died editing the CHANGELOG — all of it
+  lost with the workspace, and 11-21 spent its turns re-creating W46 as
+  C-0019..C-0035. `max_turns` exhaustion is recorded *completed* and
+  deletes the workspace: that is why the memo commit (8a) is pushed before
+  the housekeeping commit (9), and why the cap is 90.
 - The dev clone can lag `origin/main` until a workspace job succeeds —
   `git pull --ff-only origin main` before claiming a `C-####` id, and `git
   pull --rebase origin main` again before the push.

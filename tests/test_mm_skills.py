@@ -397,3 +397,43 @@ def test_engineer_pushes_the_build_before_validation():
     assert flat.index(marker) < flat.index("deflated_sharpe("), (
         "mm-engineer: the build checkpoint must be pushed BEFORE validate.py runs"
     )
+
+
+# Two of the first four mm-report runs (10-31, 11-17) died at `max_turns: 40`;
+# the procedure is 48–53 tool calls, and the 11-17 run had the memo and every
+# ledger entry written when it died editing the CHANGELOG before its only
+# commit — the workspace deletion took all of it. The reporter now pushes the
+# memo commit before any housekeeping and reads spend from the runner's own
+# `jobs.cost_usd_list` stamp instead of re-pricing audit logs.
+
+
+def test_report_turn_budget_fits_its_procedure():
+    fm = _frontmatter("mm-report")
+    assert fm.get("max_turns", 0) >= 80, (
+        f"mm-report max_turns={fm.get('max_turns')}: ok runs report 49 turns and the "
+        f"capped runs died at 41; the 30-minute session_timeout is the seal, not the cap"
+    )
+
+
+def test_report_pushes_the_memo_before_housekeeping():
+    flat = _flat(_body("mm-report"))
+    i_memo = flat.find("**Memo commit")
+    assert i_memo > 0, "mm-report: step 8a `**Memo commit` is missing"
+    i_push = flat.find("git push origin main", i_memo)
+    i_house = flat.find("**Housekeeping commit")
+    assert i_house > 0, "mm-report: step 9 `**Housekeeping commit` is missing"
+    assert i_memo < i_push < i_house, (
+        "mm-report: the memo commit must be pushed before the housekeeping commit "
+        "(CHANGELOG/GOTCHAS) — a run that dies late must still have delivered the memo"
+    )
+    assert flat.find(".context/CHANGELOG.md", i_house) > 0, (
+        "mm-report: the CHANGELOG entry belongs to the housekeeping commit, after the memo push"
+    )
+
+
+def test_report_spend_comes_from_the_jobs_table():
+    body = _body("mm-report")
+    assert "cost_usd_list" in body, (
+        "mm-report: spend must come from jobs.cost_usd_list (the runner's list-rate stamp), "
+        "not from re-pricing audit `usage` dicts — that re-derivation cost a third of the turns"
+    )
