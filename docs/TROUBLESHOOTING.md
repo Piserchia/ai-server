@@ -1170,6 +1170,37 @@ recorded occurrence (2026-07-13 `_evaluate` variant, 2026-08-15 variant,
 2026-08-17). Prevention work should be prioritized: every occurrence
 burns ~30–60k tokens on a spurious self-diagnose session.
 
+**Fourth occurrence 2026-12-02 — `alpha-governor` variant WITH orphan
+subprocess wrinkle** (self-diagnose `713a48c6`): server-deploy
+`b8a7bc12` (deploy-director `ba8e3846`) completed at 16:46:01. ~1m46s
+later the detached restart fired. The idle-queue had meanwhile enqueued
+alpha-governor `747c00f3` which started at 16:47:47 and died 2s later
+with exit 143 (zero real work). Reconciliation then auto-spawned
+escalation child `4b6e54bb` (effort=high) AND the idle-queue
+independently enqueued another alpha-governor `b4e9871e` (effort=medium)
+after the second runner restart finished — two alpha-governors on
+separate workspace clones of atlas, duplicating the same duties. DB
+marked `4b6e54bb` failed via startup reconciliation, BUT its underlying
+claude CLI subprocess (PID 14894) was NOT killed and kept running
+orphaned (reparented to launchd after its runner parent died) — 51 KB
+of audit log, 6.7% CPU, actively dispatching and writing LEDGER against
+its own workspace. Second observed race: both governors would have
+collided on git push to atlas master, and the psql double-dispatch
+guard in duty-1 could race between them. **Action taken**: `kill -TERM
+14894` to retire the orphan (DB already said `failed`, workspace kept
+for debugging), left `b4e9871e` to complete normally. No skill defect.
+
+**New wrinkle to add to the prevention list**: startup reconciliation
+marks orphan jobs `failed` but does not kill the still-running claude
+subprocess. For skills that write to shared state (alpha-governor
+governs a single `evaluation/LEDGER.md`), an orphan survivor is not a
+state desync — it's an active second writer. (4) Reconciliation should
+best-effort `kill -TERM` any process whose argv contains the job's
+UUID before flipping the DB row to failed. The subprocess PID isn't in
+the DB; `pgrep -f '<job-uuid>'` suffices. This is now the **fourth**
+recorded occurrence and the first to produce a confirmed concurrent
+double-writer — prevention is overdue.
+
 ---
 
 ## Symptom: self-diagnose fires for Telegram handler with error "boom"
