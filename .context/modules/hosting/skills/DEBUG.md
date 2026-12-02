@@ -14,6 +14,12 @@
 <!-- Append entries below this marker. Do not delete the marker. -->
 <!-- APPEND_ENTRIES_BELOW -->
 
+## 2026-12-01 — Host stoppages are diagnosable by cross-referencing credential_canary launchd log against notifications table
+
+When the host process stops unexpectedly, check the `credential_canary` launchd service log alongside the `notifications` table to correlate timing. The canary log records credential-check heartbeats; a gap in those heartbeats pinpoints when the host went down. Cross-referencing with notification rows that were enqueued but never delivered confirms the outage window and distinguishes a clean shutdown from a crash.
+
+_Evidence: job `8298eb1d`_
+
 ## 2026-07-10 — Python launchd services silently buffer stdout — set PYTHONUNBUFFERED
 
 When a Python service runs under launchd, stdout is block-buffered by default, so log lines never appear in `volumes/logs/*.log` until the buffer fills or the process exits. This makes the service look silent or broken even when it is functioning. Fix by adding `PYTHONUNBUFFERED=1` (or `-u` flag) to the launchd plist `EnvironmentVariables` dict so output is line-buffered from startup. Confirm the fix by tailing the log immediately after a restart and verifying lines appear in real time.
