@@ -245,3 +245,9 @@ When you add a new documentation file, add it to this index.
 |---|---|
 | Understand the Props site (public card + track record at props.chrispiserchia.com, `/me` owner tools behind a fail-closed CF Access JWT check, in-project scheduler, FanDuel + DraftKings line sources, published read-only DB) | project `~/Documents/repos/sportsbetting`: `.context/CONTEXT.md`, `CLAUDE.md`, `docs/superpowers/specs/2026-11-17-hosting-port-design.md`; `.context/PROJECTS_REGISTRY.md` |
 | See why the upstream model is not trusted yet (290 verified findings; piece-2 rebuild scope) | project `docs/audit/2026-11-06-baseline-audit.md` |
+
+## Additions 2026-12-02 (Project Desk — dashboard + per-project manager agents; PROPOSED)
+
+| I need to... | Read these |
+|---|---|
+| Understand the Project Desk (the owner's dashboard at the dashboard hostname, one project-manager agent per desk, the Postgres ledger, the free once-a-minute "delivered? if not, why?" check, worker → evaluator work orders, GPT worker lane, Grok lane built off, scorecards and firing) | `docs/superpowers/specs/2026-12-02-project-desk-design.md` (`lib: spec-2026-12-02-project-desk`) — §5 design, §6 phases, §7 owner-only items, §10 the author's calls |
