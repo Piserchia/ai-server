@@ -353,3 +353,47 @@ def test_govern_advances_open_to_research():
     assert "cycle advance --bucket <b> --to research" in _flat(body)
     for name in ("mm-research", "mm-bridge", "mm-architect", "mm-engineer", "mm-execute"):
         assert "--to research" not in _flat(_body(name)), f"{name} must not move open -> research"
+
+
+# --- mm-engineer turn budget + checkpoints (2026-12-02) ---------------------
+# Seven of seven mm-engineer runs (11-17 → 12-02) died at `max_turns: 100`
+# after 100–116 tool calls and 23–44 minutes — before any commit, long before
+# the skill's 70-minute seal. Nothing was pushed, so `cycle.json`'s attempt
+# counter never persisted, the 2-attempt cap never tripped, and mm-resume
+# re-dispatched the same stage every morning (~$13 a run, $0 of output).
+
+def test_engineer_turn_budget_fits_its_procedure():
+    """The engineer stage needs well over 100 assistant turns to reach its
+    evidence commit (measured 100–116 tool calls just to reach the gate).
+    The 70-minute seal and the 90-minute session cap are the intended
+    ceilings; the turn cap must sit above them, not below."""
+    fm = _frontmatter("mm-engineer")
+    assert fm.get("max_turns", 0) >= 150, (
+        f"mm-engineer max_turns={fm.get('max_turns')}: every run under 100 died "
+        "pre-commit; see skills/mm-engineer/SKILL.md gotchas 2026-12-02"
+    )
+
+
+def test_engineer_pushes_the_attempt_before_building():
+    """The attempt increment must survive a kill: `cycle.json` is committed
+    and pushed right after `mmcore cycle attempt` says OK, before the build
+    starts. Only then is `max_engineer_attempts_per_cycle` mechanical."""
+    flat = _flat(_body("mm-engineer"))
+    marker = "chore(<b>): engineer attempt"
+    assert marker in flat, "mm-engineer: no attempt-checkpoint commit after `cycle attempt`"
+    assert flat.index(marker) < flat.index("Build to the plan"), (
+        "mm-engineer: the attempt checkpoint must be pushed BEFORE the build starts"
+    )
+
+
+def test_engineer_pushes_the_build_before_validation():
+    """Checkpoint-before-validation (governor [system] #6 longterm / #7
+    shortterm): implementation + tests are committed and pushed once the
+    gate and the in-session review are green, BEFORE the first live
+    validation run. A kill then costs the run, never the build."""
+    flat = _flat(_body("mm-engineer"))
+    marker = "build checkpoint [mm-engineer]"
+    assert marker in flat, "mm-engineer: no build-checkpoint commit before validation"
+    assert flat.index(marker) < flat.index("deflated_sharpe("), (
+        "mm-engineer: the build checkpoint must be pushed BEFORE validate.py runs"
+    )

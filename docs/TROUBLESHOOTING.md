@@ -3494,3 +3494,20 @@ trigger is a positively declared name that the file positively lacks.
 **Cause**: INV-9 claim guard. The runner popped a job id from Redis, read the row as `queued`, but by the time it claimed the row with its guarded `UPDATE … WHERE status='queued'` someone else had changed it — almost always a user cancel (`/cancel`, the task button, `/clear`, `DELETE /api/jobs`) that raced the pop, occasionally a second worker. The job did not run, nothing was written for it, the slot was released.
 
 **Action**: none. The row shows the state the other writer gave it (`cancelled` with `terminal_reason=interrupted`, or `running` under another worker). A burst of these lines with no cancels behind them would mean duplicate ids in `jobs:queue` — check `redis-cli lrange jobs:queue 0 -1` for repeats and `reconcile.requeue_stranded_queued` in the runner log.
+
+## Symptom: a skill's every run ends `completed` with `terminal_reason=max_turns`, nothing it built survives, and the same job is dispatched again the next day — 2026-12-02
+
+**Cause**: the skill's `max_turns` is below what its procedure needs, and the agent cannot see its own turn count — so any "reserve N turns for close-out" instruction in the SKILL.md is unenforceable and a time-based seal (e.g. "close out at 70 min") never fires because the turn cap binds first. `max_turns` exhaustion is recorded as *completed* (INV-16) and deletes the workspace, so a workspace-isolated skill that has not pushed loses everything, including any state counter it incremented inside the clone. Seen on `mm-engineer`: 7/7 runs died at `max_turns: 100` after 100–116 tool calls and 23–44 minutes, zero commits, and the `cycle.json` attempt counter never reached `origin/main`, so the loop's 2-attempt cap never tripped and `mm-resume` re-dispatched the identical stage daily (~$13 a run).
+
+**Diagnostic**:
+```bash
+# which kinds never finish, and how many tool calls they make before dying
+psql assistant -tA -F' | ' -c "select kind, count(*) filter (where terminal_reason='ok') ok, count(*) filter (where terminal_reason='max_turns') mt, round(avg(num_turns) filter (where terminal_reason='ok')) ok_turns from jobs where completed_at > now()-interval '60 days' group by kind having count(*) filter (where terminal_reason='max_turns') > 0 order by mt desc"
+# for one job: tool-call count, wall minutes, did it ever commit/push, last words
+f="$HOME/Library/Application Support/ai-server/volumes/audit_log/<job_id>.jsonl"
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; tu=[x for x in r if x['kind']=='tool_use']; b=[x['input'].get('command','') for x in tu if x['tool_name']=='Bash']; print(len(tu),'tools; push' if any('git push' in c for c in b) else 'no push'); print([x['text'][:120] for x in r if x['kind']=='text'][-1])" "$f"
+```
+
+**Fix**: raise `max_turns` so the time ceiling binds first (sibling stages' `num_turns` on ok runs tell you the scale; the runner imposes no cap), and make the skill push a checkpoint after each phase that must survive — above all any counter the loop's caps depend on. Compare against the skill's own `session_timeout_seconds` so 200 turns cannot outrun the timeout at the observed pace.
+
+**Prevention**: `tests/test_mm_skills.py::test_engineer_turn_budget_fits_its_procedure` pins the engineer's cap; the `schedule-monitor` / healthcheck do not see this (a `max_turns` row is `completed`), so review the first query above whenever a kind's cost rises without output.
