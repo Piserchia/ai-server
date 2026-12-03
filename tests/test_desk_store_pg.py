@@ -12,7 +12,6 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from src.desk import store
 from src.models import Job
-from tests.desk_pg import pg_dsn, pg_ledger  # noqa: F401  (fixtures)
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
 
