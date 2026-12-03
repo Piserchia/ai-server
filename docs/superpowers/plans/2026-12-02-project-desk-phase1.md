@@ -565,3 +565,10 @@ Both boards were true on every claim checked. The 150-turn cap was not approache
 27. `test_the_date_is_the_newest_of_all_the_commits_a_delivery_names` builds fourteen distinct shas, not fifteen (it still fails under the old cap).
 
 **Second deploy (`cbea9e9`, 21:43Z)**: live and verified — the first tick sent one Telegram message for the five urgent cards (one notice row, `sent`, first attempt). The deploy JOB read `failed`, though: after scheduling the detached runner restart (20 s) the session went on to write up a gotcha it had found (the skill's stash command names `docs/Troubleshooting.md`; the file is `docs/TROUBLESHOOTING.md`), the restart killed it (exit 143), a failed-job card went to Telegram and the escalation re-ran the deploy, which found nothing left to do. Both are defects in `skills/server-deploy/SKILL.md`, an executor skill on the protected list: raised with the owner, not changed here.
+
+**Third follow-up (`a81e701`), found on the fourth briefing**: a delivery date given without a time was stored as midnight UTC and read as the evening before in the owner's time zone. Now a bare date takes the named commit's own time when that commit is within a day of it, else 12:00 UTC. Review by the same reviewer as the other date change: **LGTM**. Its minors, deferred:
+
+28. With a bare date, a named commit from the day BEFORE also wins, which moves the result away from a deliberately stated day; and with several named commits the newest overall is picked before the window is checked. One rule fixes both: the newest named commit on the stated UTC day, failing that on the next UTC day, else noon.
+29. A padded date (`2026-11-20T00:00:00Z`) is still midnight UTC, and neither the tool description nor the skill tells a manager that a bare date is the right form when it knows only the day.
+30. The date-only test does not pin the window's width (its "far" case is five days), the future clamp on that branch, or which of several commits is chosen.
+31. A whitespace-only `delivered_at` is now treated as absent rather than refused as "not a date".
