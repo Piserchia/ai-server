@@ -814,3 +814,78 @@ to publish"*, and your lesson is stranded on one disk — exactly the defect thi
 pipe over. On 11-19 the file was found `MM` (a prior session had staged it), which still publishes
 because the worktree had moved on; `M ` would not have. Copy into the worktree, verify with
 `bash scripts/sync-learnings.sh --dry-run` that the path is listed, and leave the index alone.
+
+---
+
+## 2026-12-03 — A dark host leaves no rows, so count the days, not the failures (plus three instruments that broke this run)
+
+Four lessons from the first catch-up run that had to grade an **eight-day server-wide auth outage**
+with a **three-day total blackout** inside it (jobs `2c034217` 11-23 and `c4dd2481` 11-30, the two
+evaluate slots, both `Not logged in`). Each one is a thing a predecessor would have got wrong.
+
+### 1. Grade the window by **per-day job counts**, not by failed jobs
+
+The obvious query — "show me the failed atlas jobs in the window" — found 104 rows and told a clean
+story: eight days of `terminal_reason='auth_expired'`, `status='failed'`, 0 tokens, summary
+`Not logged in · Please run /login`. That story was **missing three whole days**. 2026-11-27, 11-28
+and 11-29 have **zero atlas job rows of any kind**: the host was down, nothing was dispatched,
+nothing failed, and *the Friday build slot is indistinguishable from a slot that was never
+scheduled*. A failure leaves evidence; an absence does not. So always run the histogram:
+
+```sql
+SELECT date(created_at), count(*), count(*) FILTER (WHERE status='failed')
+FROM jobs WHERE kind LIKE 'atlas%' AND created_at > now() - interval '14 days'
+GROUP BY 1 ORDER BY 1;    -- missing DATES are the finding, not the failed counts
+```
+
+And do **not** trust `schedules.last_run_at` to catch this. It is re-stamped on restart: all four
+loop schedules read healthy and within cadence+25h on 12-03, *after* three days of nothing. The
+durable `jobs` table is this loop's only honest liveness instrument, and it is blind to dark days by
+construction — which is exactly why owner item E (an **off-host** check that alarms on the *absence*
+of a heartbeat) is unscoreable by this rubric and still the most expensive open defect.
+
+### 2. The auth-death class changed shape — half of owner item B is fixed
+
+`terminal_reason='auth_expired'` with `status='failed'` is **new** (`src/runner/result_capture.py`,
+`errored_without_work`, not in `NO_ESCALATE_REASONS`). Older runs will tell you this class resolves
+`status='completed'` — the 08-31 lesson (`fad40175`) — and that is no longer true. Grade it as
+progress: detection works. Then check the half that does not: **zero of the six lost loop slots were
+requeued**, and the loop restarted only because a human noticed. When you report a recurrence, say
+which half recurred, or you will re-file a fixed defect.
+
+### 3. **Migration count no longer measures deploy lag.** Builds migrate production.
+
+Five scorecard entries used "N migration files in the repo vs `00NN` applied in live" as the cheap
+stale-deploy proxy. This run it read **62 files / `0062` applied — a perfect match** — while the
+runtime clone sat at `ccf52db` (2026-10-16), **2 ahead / 364 behind**, with ten refused deploys
+behind it. Nothing deployed; the *schema* advanced anyway, because the ai-server build workspace
+copies the repo's `.env` and that `DATABASE_URL` points at **production**, so `dbmate up` inside a
+build run applies migrations to live (the 10-19 gotcha, previously filed as a nuisance, is actually a
+write path). Net effect: production runs 48-day-old code against a schema 46 migrations ahead of it,
+and **the instrument that used to reveal a dead deploy lane now reads healthy**. Use instead:
+
+- `git -C "$ATLAS_RUNTIME" rev-list --left-right --count origin/master...HEAD` (read-only!)
+- the route probe (`/swing` and `/value` are 404 in production while shipped in-repo)
+
+### 4. `updated_at` is NOT a `specced` clock — matrix-sync re-stamps it
+
+The 11-19 entry published two specced gaps at 47 and 55 days. The same rows now read **28.0 and 28.8
+days**, because the 11-01/11-04 matrix-sync runs touched them. Report specced age from
+**`created_at`**. The STUCK-BUILT clock is still `updated_at` and still sound — sync does not touch
+`built` rows — so the standing rule holds: never re-stamp a `built` gap. Two different clocks, two
+different rules; do not generalise one to the other.
+
+### Bonus: the coverage-parser fix from 11-19 was insufficient
+
+Reading only the header-identified status column is **not** enough. The pm-edge LIVE row's own status
+cell contains the prose *"DEGRADED since 2026-07-10 … is retired"*, so a `\b` search inside the
+correct column still scores it DEGRADED and manufactures a phantom one-row regression. Anchor the
+token as a **prefix** of the cell and check `LIVE` last:
+
+```python
+hit = next((s for s in STAT if re.match(r"\*{0,2}"+re.escape(s)+r"\b", cell)), None)
+```
+
+Then the rule that should have existed from the start: **never publish a coverage delta from a parser
+that has not reproduced at least two prior runs' published numbers.** This one was validated at
+`0cfe0bb` → 61/97 and `339202f` → 61/98, `UNMATCHED: 0` on both, before 61/99 was reported.
