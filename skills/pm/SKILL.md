@@ -69,8 +69,10 @@ never replaces a fact, and a card never has a personality.
    for both. A plausible guess is a defect.
 4. **An owner action exists only if the owner alone can do it**: a decision,
    a credential, a by-hand step, a protected-path approval. It must carry why
-   it matters, what it unblocks, the exact steps (commands they can copy) or
-   the exact question, an effort estimate and its source. "Look into X" is
+   it matters, what it unblocks, the exact steps or the exact question, an
+   effort estimate and its source. In a step, put anything the owner should
+   copy — a command, a line to paste, an address — between backticks: the
+   Desk gives exactly that text a Copy button. "Look into X" is
    not an owner action. If you could do it, or a worker could, it is not one.
 5. **Re-verify before you keep.** When you check a card and it still holds,
    call `update_item` with `verified: true`. When the world has resolved it,

@@ -189,9 +189,9 @@ desks:
         unblocks: Using the Desk from any network without relying on one shared password.
         steps:
           - "Cloudflare dashboard → Zero Trust → Access → Applications → Add an application → Self-hosted."
-          - "Application domain: dashboard.chrispiserchia.com. Session duration: 24 hours."
+          - "Application domain: `dashboard.chrispiserchia.com`. Session duration: 24 hours."
           - "Add a policy named Owner: Action Allow, Include → Emails → your own email address."
-          - "Save, then open https://dashboard.chrispiserchia.com in a private window and confirm it asks for the Cloudflare login before the dashboard password."
+          - "Save, then open `https://dashboard.chrispiserchia.com` in a private window and confirm it asks for the Cloudflare login before the dashboard password."
           - "Mark this card Done."
       - kind: owner_action
         title: Commit the prepared two-line change to the org chart (ORG.md)
@@ -204,10 +204,10 @@ desks:
           the org chart just does not mention the project office.
         unblocks: The org chart matching what is actually running.
         steps:
-          - "In ~/Documents/repos/ai-server open .context/org/ORG.md."
-          - "Under '## Division index', add this row after the MoneyMachine row: | Project Office | none — one `pm` per desk, answers to the owner | [project-office](divisions/project-office/CHARTER.md) | on owner message + daily standup |"
-          - "Under '## Privilege classes', after the sentence ending 'as its only mutation channel.', add: Project managers (`pm`) have one more, narrower channel: the desk ledger (`desk_*` tables), written only through the `desk` MCP tools."
-          - "Commit with a trailer line 'Approved-Protected-Path: ap-desk-org-20261202' and push."
+          - "In the dev repo, open the org chart: `~/Documents/repos/ai-server/.context/org/ORG.md`"
+          - "Under '## Division index', add this row after the MoneyMachine row: `| Project Office | none (one pm per desk, answers to the owner) | [project-office](divisions/project-office/CHARTER.md) | on owner message + daily standup |`"
+          - "Under '## Privilege classes', after the sentence ending 'as its only mutation channel.', add: `Project managers (pm) have one more, narrower channel: the desk ledger (desk_* tables), written only through the desk MCP tools.`"
+          - "Commit with this trailer line, then push: `Approved-Protected-Path: ap-desk-org-20261202`"
           - "Mark this card Done."
       - kind: owner_action
         title: Reload Caddy so the narrowed public /api proxy takes effect
@@ -222,7 +222,7 @@ desks:
           live until you reload it.
         unblocks: A smaller public surface before the Desk can start work on its own (phase 2).
         steps:
-          - "On the server run: cd ~/Library/Application\\ Support/ai-server && caddy reload --config ./Caddyfile"
-          - "Check https://chrispiserchia.com still lists the projects."
-          - "Check https://chrispiserchia.com/api/desk/home now returns 404 (it returned 401 before)."
+          - "On the server, run: `cd ~/Library/Application\\ Support/ai-server && caddy reload --config ./Caddyfile`"
+          - "Check `https://chrispiserchia.com` still lists the projects."
+          - "Check `https://chrispiserchia.com/api/desk/home` now returns 404 (it returned 401 before)."
           - "Mark this card Done."

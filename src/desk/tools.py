@@ -510,7 +510,9 @@ _CARD_PROPS: dict[str, Any] = {
     "blocked_reason": _STR,
     "acceptance": {**_STR_LIST, "description": "checkable acceptance criteria (requests)"},
     "plan": {**_STR_LIST, "description": "short ordered plan"},
-    "steps": {**_STR_LIST, "description": "exact steps for the owner (owner actions)"},
+    "steps": {**_STR_LIST,
+              "description": "exact steps for the owner (owner actions); put anything to "
+                             "copy — a command, a line to paste — between backticks"},
     "question": {"type": "string", "description": "the exact question for the owner"},
     "why": {"type": "string", "description": "why it matters"},
     "unblocks": {"type": "string", "description": "what it unblocks"},

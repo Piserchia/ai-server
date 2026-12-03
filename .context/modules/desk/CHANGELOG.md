@@ -2,6 +2,19 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The Desk app
+
+**Agent task**: Project Desk phase 1, Task 11.
+**Files changed**:
+- `desk_app/` — NEW, build-less ES modules served at `/desk`: `index.html`, `styles.css`, `icon.svg`, `app.js` (hash router, one polling loop for the screen in view, the fleet strip), `api.js`, `ui.js`, `views/home.js`, `views/project.js`, `views/item.js`, `views/job.js`, `views/cards.js`.
+- `scripts/desk-demo-seed.py`, `scripts/desk-demo-server.py`, `scripts/desk-drive.mjs` — a throwaway demo database, a hermetic gateway on it (in-memory Redis) and a headless-Chrome run of 28 checks. All three refuse any database whose name does not start with `aiserver_desk_demo_`.
+- `desk.yml`, `skills/pm/SKILL.md`, `src/desk/tools.py` — steps put anything to copy between backticks; the app gives exactly that text a Copy button.
+- `tests/test_desk_app_static.py`.
+
+**Why**: the owner manages projects from this page instead of terminals and markdown files.
+
+**Side effects**: none outside the app. Rules the static test enforces: no `innerHTML` (or any other HTML sink), no inline script, no URL to another origin, every file a type the server serves, requests only to `/api/desk/*` and `/api/jobs/*`, the words "spent"/"billed" never appear. Found by the browser run and fixed: a card stayed on screen after its answer was sent while the answer box still had focus (`cards.js` now blurs before refreshing).
+
 ## 2026-12-02 — Views
 
 **Agent task**: Project Desk phase 1, Task 10.
