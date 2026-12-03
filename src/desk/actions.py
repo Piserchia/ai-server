@@ -1,0 +1,282 @@
+"""
+What the owner and the tick do to the Desk: hire managers, seed the launch
+cards, wake a project manager, post a message, act on a card.
+
+Everything here either writes the ledger through `store` or enqueues a `pm`
+job. Nothing here runs a model, reads a repo or restarts anything.
+
+A PM "wake" is one queued job of kind `pm` whose description is
+`desk=<id> mode=<mode>` and whose payload names the desk. There is at most
+one QUEUED pm job per desk: a second wake while one is waiting is dropped,
+because the waiting job will read everything that arrived in the meantime.
+A RUNNING job does not block a wake — whatever arrived after it read the
+ledger still needs a reader.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import timedelta
+from typing import Any, Mapping
+
+from sqlalchemy.exc import IntegrityError
+
+from src.config import settings
+from src.db import QUEUE_JOBS, async_session, redis
+from src.desk import rules, store
+from src.desk.config import DeskConfigError, DeskSpec, load_desks
+from src.models import DeskItem, DeskMessage, Job, JobStatus, utcnow
+
+logger = logging.getLogger(__name__)
+
+ITEM_ACTIONS: tuple[str, ...] = (
+    "answer", "done", "snooze", "dismiss", "nudge", "cancel", "reopen")
+
+PM_KIND = "pm"
+CREATED_BY = "desk"                    # → origin_channel "system": no completion DM
+STANDUP_MODEL = "claude-sonnet-4-6"    # spec §5.5: standups run on Sonnet
+_NOTE_MAX = 300
+_SNOOZE_DEFAULT_DAYS = 3
+_SNOOZE_MAX_DAYS = 30
+_DISABLED = "The Desk is switched off (DESK_ENABLED=0)."
+
+# Which actions each card kind accepts. `reopen` is checked separately (it
+# needs a closed card; every other action needs an open one).
+_ALLOWED: dict[str, tuple[str, ...]] = {
+    "owner_action": ("answer", "done", "snooze", "dismiss", "reopen"),
+    "request": ("nudge", "cancel", "reopen"),
+    "workstream": ("nudge",),
+    "proposal": ("dismiss",),
+}
+_KIND_WORDS = {"owner_action": "an owner action", "request": "a request",
+               "workstream": "a workstream", "proposal": "a proposal"}
+
+
+class ActionRefused(ValueError):
+    """The action cannot be done. The message is shown to the owner as is."""
+
+
+class NotFound(ActionRefused):
+    """No such desk or card."""
+
+
+def _desk(desk_id: str) -> DeskSpec:
+    try:
+        return load_desks()[desk_id]
+    except KeyError:
+        raise NotFound(f"There is no desk called `{desk_id}`.") from None
+    except DeskConfigError as exc:
+        raise ActionRefused(f"desk.yml cannot be read: {exc}") from exc
+
+
+def _require_enabled() -> None:
+    if not settings.desk_enabled:
+        raise ActionRefused(_DISABLED)
+
+
+# ── PM jobs ─────────────────────────────────────────────────────────────────
+
+
+def pm_job_description(desk: DeskSpec, mode: str, note: str = "") -> str:
+    """The job's prompt line. The PM loads everything else with `desk_brief`."""
+    base = f"desk={desk.id} mode={mode}"
+    note = " ".join((note or "").split())
+    return f"{base} — {note[:_NOTE_MAX]}" if note else base
+
+
+def pm_job_payload(desk: DeskSpec, mode: str, *, model: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"desk": {"role": "pm", "desk_id": desk.id, "mode": mode}}
+    if desk.primary:
+        # The runner clones this project for the session; a desk with no
+        # primary (`platform`) gets a clone of the server repo itself.
+        payload["project_slug"] = desk.primary
+    if model:
+        payload["model"] = model
+    return payload
+
+
+async def enqueue_pm(desk_id: str, mode: str, *, source: str, note: str = "",
+                     front: bool = False) -> Job | None:
+    """Wake the desk's PM: one queued `pm` job. Returns None, enqueuing
+    nothing, when the Desk is off, the desk has no active manager, or a pm
+    job for the desk is already waiting in the queue.
+
+    `source` is "owner" (a message, an answered card) or "system" (the tick);
+    it is recorded in the wake event so the daily system-wake cap can count.
+    `front=True` puts the job at the head of the queue (owner messages)."""
+    if mode not in rules.PM_MODES:
+        raise ValueError(f"unknown pm mode {mode!r}; expected one of {rules.PM_MODES}")
+    if source not in ("owner", "system"):
+        raise ValueError(f"unknown wake source {source!r}")
+    if not settings.desk_enabled:
+        return None
+    desk = _desk(desk_id)
+    manager = await store.current_manager(desk_id)
+    if manager is None or manager.status != "active":
+        return None
+    if any(j.status == JobStatus.queued.value for j in await store.pm_jobs_in_flight(desk_id)):
+        return None
+    model = manager.model or (STANDUP_MODEL if mode == "standup" else None)
+    job = Job(
+        kind=PM_KIND,
+        description=pm_job_description(desk, mode, note),
+        payload=pm_job_payload(desk, mode, model=model),
+        status=JobStatus.queued.value,
+        created_by=CREATED_BY,
+        origin_channel="system",
+        origin_ref=CREATED_BY,
+    )
+    async with async_session() as s:
+        s.add(job)
+        await s.commit()
+        await s.refresh(job)
+    if front:
+        await redis.lpush(QUEUE_JOBS, str(job.id))
+    else:
+        await redis.rpush(QUEUE_JOBS, str(job.id))
+    await store.log_event(desk_id, "owner" if source == "owner" else "tick",
+                          f"pm_wake_{source}", job_id=job.id, data={"mode": mode})
+    logger.info("desk: woke %s (%s) mode=%s source=%s job=%s",
+                manager.name, desk_id, mode, source, str(job.id)[:8])
+    return job
+
+
+async def request_intake(desk_id: str) -> Job | None:
+    """The owner asks the desk's PM to read the project from scratch."""
+    _require_enabled()
+    _desk(desk_id)
+    manager = await store.current_manager(desk_id)
+    if manager is None:
+        raise ActionRefused("This desk has no manager yet.")
+    if manager.status != "active":
+        raise ActionRefused(f"{manager.name} is paused.")
+    if await store.pm_jobs_in_flight(desk_id):
+        raise ActionRefused(f"{manager.name} is already working — wait for that to finish.")
+    return await enqueue_pm(desk_id, "intake", source="owner")
+
+
+# ── Hiring and seeding (first tick) ─────────────────────────────────────────
+
+
+async def ensure_managers(desks: Mapping[str, DeskSpec]) -> list[str]:
+    """Hire generation 1 for every desk that has never had a manager. A desk
+    whose manager was fired is left alone: rehiring is the owner's act."""
+    ever = {m.desk_id for m in await store.list_managers(include_fired=True)}
+    hired: list[str] = []
+    for desk in desks.values():
+        if desk.id in ever:
+            continue
+        try:
+            await store.hire_manager(desk.id, desk.pm.name, desk.pm.voice)
+        except IntegrityError:
+            continue                    # the other process hired first
+        await store.log_event(desk.id, "system", "manager_hired",
+                              data={"name": desk.pm.name, "generation": 1})
+        hired.append(desk.id)
+    return hired
+
+
+async def ensure_seed_cards(desks: Mapping[str, DeskSpec]) -> int:
+    """Create each launch card of `desk.yml` once. A card the owner already
+    closed is not brought back."""
+    created = 0
+    for desk in desks.values():
+        if not desk.seed:
+            continue
+        existing = {i.source_ref for i in await store.list_items(
+            desk_id=desk.id, kinds=["owner_action"], open_only=False, limit=500)}
+        for card in desk.seed:
+            if card.source_ref in existing:
+                continue
+            await store.create_item(desk.id, card.kind, {
+                "title": rules.clip(card.title, rules.MAX_TITLE),
+                "why": card.why, "unblocks": card.unblocks or None,
+                "steps": list(card.steps), "effort": card.effort,
+                "severity": card.severity, "source": "seed", "source_ref": card.source_ref,
+            }, created_by="seed")
+            created += 1
+    return created
+
+
+# ── The owner's side of the chat ────────────────────────────────────────────
+
+
+async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMessage:
+    message = await store.add_message(desk_id, "owner", body, item_id=item_id)
+    await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
+    return message
+
+
+async def post_owner_message(desk_id: str, body: str) -> DeskMessage:
+    """Store the owner's message and wake the PM at the front of the queue.
+    The message is kept even when no PM can be woken (paused, none hired)."""
+    _require_enabled()
+    _desk(desk_id)
+    text = (body or "").strip()
+    if not text:
+        raise ActionRefused("The message is empty.")
+    if len(text) > rules.MAX_BODY:
+        raise ActionRefused(
+            f"The message is {len(text):,} characters; the limit is {rules.MAX_BODY:,}.")
+    return await _owner_says(desk_id, text)
+
+
+# ── Cards ───────────────────────────────────────────────────────────────────
+
+
+async def item_action(item_id: str, action: str, *, answer: str | None = None,
+                      days: int | None = None) -> DeskItem:
+    """One click on a card. Raises NotFound / ActionRefused with a sentence."""
+    _require_enabled()
+    try:
+        key = uuid.UUID(str(item_id))
+    except ValueError:
+        raise NotFound("There is no such card.") from None
+    item = await store.get_item(key)
+    if item is None:
+        raise NotFound("There is no such card.")
+    if action not in ITEM_ACTIONS:
+        raise ActionRefused(f"unknown action `{action}`")
+    if action not in _ALLOWED.get(item.kind, ()):
+        raise ActionRefused(f"{action} is not available for {_KIND_WORDS[item.kind]}")
+
+    is_open = rules.is_open(item.status)
+    if action == "reopen":
+        if is_open:
+            raise ActionRefused("This card is still open.")
+        fields: dict[str, Any] = {"status": "open", "snoozed_until": None}
+    elif not is_open:
+        raise ActionRefused(f"This card is already {item.status}.")
+    elif action == "answer":
+        text = (answer or "").strip()
+        if not text:
+            raise ActionRefused("Type an answer first.")
+        fields = {"answer": rules.clip(text, rules.MAX_BODY), "status": "done"}
+    elif action == "done":
+        fields = {"status": "done"}
+    elif action == "snooze":
+        span = _SNOOZE_DEFAULT_DAYS if days is None else days
+        if not 1 <= span <= _SNOOZE_MAX_DAYS:
+            raise ActionRefused(f"Snooze for 1 to {_SNOOZE_MAX_DAYS} days.")
+        fields = {"snoozed_until": utcnow() + timedelta(days=span)}
+    elif action == "dismiss":
+        fields = {"status": "dismissed"}
+    elif action == "cancel":
+        fields = {"status": "cancelled"}
+    else:                                # nudge: no change to the card itself
+        fields = {}
+
+    updated = await store.update_item(key, fields) if fields else item
+    await store.log_event(item.desk_id, "owner", f"owner_{action}", item_id=key)
+
+    # Tell the PM in the chat, where the owner can see what was said for them.
+    if action == "answer":
+        await _owner_says(item.desk_id, f"Answer to “{item.title}”: {fields['answer']}",
+                          item_id=key)
+    elif action == "done":
+        await _owner_says(item.desk_id, f"Done: {item.title}", item_id=key)
+    elif action == "nudge":
+        await _owner_says(item.desk_id, f"Nudge: {item.title} — where does this stand?",
+                          item_id=key)
+    return updated or item

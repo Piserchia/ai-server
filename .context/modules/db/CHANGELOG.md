@@ -2,6 +2,10 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — `QUEUE_JOBS` comment: a third front-of-queue producer
+
+- `src/db.py` — comment only. `src/desk/actions.enqueue_pm(front=True)` LPUSHes the `pm` job an owner message wakes, beside the two quota requeues and the deploy autopilot. No behaviour change in this module.
+
 ## 2026-12-02 — Migration 009: the Project Desk ledger (eight `desk_*` tables)
 
 **Agent task**: Project Desk phase 1, Task 1 (plan-2026-12-02-project-desk-phase1).

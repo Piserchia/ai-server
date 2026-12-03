@@ -2,6 +2,19 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Owner and system actions
+
+**Agent task**: Project Desk phase 1, Task 6.
+**Files changed**:
+- `src/desk/actions.py` — `enqueue_pm` (one queued `pm` job per desk; `front=True` LPUSHes for owner messages; standups on Sonnet; a manager's `model` override wins), `post_owner_message`, `item_action` (answer / done / snooze / dismiss / nudge / cancel / reopen with a per-kind matrix), `request_intake`, `ensure_managers`, `ensure_seed_cards`. `ActionRefused` / `NotFound` carry the sentence the owner sees.
+- `src/db.py` — comment only: the Desk is a third front-of-queue producer.
+- `tests/desk_fakes.py`, `tests/test_desk_fakes.py` — an in-memory `FakeStore` and a parity test that keeps its coroutine signatures equal to the real store's.
+- `tests/test_desk_actions.py`.
+
+**Why**: the web process and the tick need the same definition of "wake a PM" and "act on a card".
+
+**Side effects**: PM jobs are created with `created_by="desk"` (origin `system`), so a completed PM job sends no Telegram card. Answering, finishing or nudging a card writes an owner-authored line into the desk chat and wakes the PM; a seed card the owner closed is never recreated; a fired manager is never auto-replaced.
+
 ## 2026-12-02 — The commit collector
 
 **Agent task**: Project Desk phase 1, Task 5.
