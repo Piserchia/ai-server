@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The commit collector
+
+**Agent task**: Project Desk phase 1, Task 5.
+**Files changed**:
+- `src/desk/collector.py` — `collect_once(desks)` reads each desk repo's `git log` (last 45 days, 200 commits, the remote default branch plus HEAD) into `desk_commits`, linking commits to jobs and work orders by `Job:` / `Desk-Order:` trailers. `read_repo` never raises: a missing path, a non-git directory, a timeout (20 s) or a failed fetch comes back as one sentence and is written as a `collector_problem` event at most once a day per repo.
+- `tests/test_desk_collector.py` — parsing (bad bytes, long fields), a real temporary repo, timeout, failed fetch, one unreadable repo beside a readable one.
+
+**Why**: the owner's terminal work never reaches the job queue; git history is the one record every project keeps.
+
+**Side effects**: `git fetch` updates remote-tracking refs in the runtime clones (refs only; working trees untouched). Git runs in a worker thread.
+
 ## 2026-12-02 — The ledger store
 
 **Agent task**: Project Desk phase 1, Task 4.
