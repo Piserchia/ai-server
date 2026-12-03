@@ -518,10 +518,12 @@ def _evidence(value: Any) -> dict[str, Any] | None:
 async def _delivered_at(ctx: ToolContext, args: dict[str, Any], item: Any,
                         evidence: dict[str, Any] | None) -> datetime:
     """When the thing shipped. In order: the date the manager states; the
-    date of the commit it names (`dedupe_key`, else the newest of
-    `evidence.commits`) when the ledger has collected it; now, for a request
-    being delivered in this session. Anything else is refused — a default of
-    "now" stamped a month of history as shipped today (2026-12-03)."""
+    newest date among the collected commits it names (`dedupe_key` and
+    `evidence.commits` together); now, but only for an OPEN REQUEST being
+    delivered in this session. Anything else is refused — a default of "now"
+    stamped a month of history as shipped today (2026-12-03), and an
+    `item_id` that names a workstream or a closed card must not bring that
+    back."""
     now = datetime.now(timezone.utc)
     if args.get("delivered_at"):
         try:
@@ -533,14 +535,15 @@ async def _delivered_at(ctx: ToolContext, args: dict[str, Any], item: Any,
             stated = stated.replace(tzinfo=timezone.utc)
         return min(stated, now)
     named = [str(args.get("dedupe_key") or "")] + list((evidence or {}).get("commits") or [])
-    dates = [d for d in [await store.commit_date(ctx.desk_id, sha) for sha in named[:12]]
+    dates = [d for d in [await store.commit_date(ctx.desk_id, sha)
+                         for sha in named[:1 + rules.MAX_LIST]]
              if d is not None]
     if dates:
         newest = max(dates)
         if newest.tzinfo is None:
             newest = newest.replace(tzinfo=timezone.utc)
         return min(newest, now)
-    if item is not None:
+    if item is not None and item.kind == "request" and rules.is_open(item.status):
         return now
     raise ToolRefused(
         "say when it shipped: pass delivered_at (ISO 8601 — the date of its head commit, "
@@ -688,7 +691,8 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                                                  "commit's date), never today for history. "
                                                  "May be left out only when dedupe_key is a "
                                                  "commit the Desk has collected, or when "
-                                                 "item_id is given"},
+                                                 "item_id is the open request this "
+                                                 "delivers"},
                  "dedupe_key": {"type": "string",
                                 "description": "the head commit sha, so re-reading history "
                                                "does not record it twice"},

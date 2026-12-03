@@ -225,6 +225,65 @@ async def test_a_request_delivered_now_needs_no_date(ledger):
                                       "item_id": str(request.id)})
     assert before <= ledger.deliveries[-1].delivered_at <= datetime.now(timezone.utc)
 
+
+async def test_only_an_open_request_may_be_delivered_without_a_date(ledger):
+    # Linking a loop result to the workstream card it belongs to must not
+    # bring the silent "today" back.
+    ctx = _ctx(ledger)
+    stream = await ledger.create_item("atlas", "workstream", {"title": "Trader paper book"},
+                                      created_by="pm:Ledger")
+    action = await ledger.create_item("atlas", "owner_action", {"title": "Renew"},
+                                      created_by="pm:Ledger")
+    closed = await ledger.create_item("atlas", "request", {"title": "Old", "status": "closed"},
+                                      created_by="owner")
+    for card in (stream, action, closed):
+        with pytest.raises(ToolRefused, match="when it shipped"):
+            await tools.record_delivery(ctx, {
+                "what": "Governor graded the week", "why": "x", "why_source": "CHANGELOG",
+                "source": "loop", "item_id": str(card.id)})
+    assert ledger.deliveries == []
+    # ... but with a date it may still be linked to that card
+    await tools.record_delivery(ctx, {
+        "what": "Governor graded the week", "why": "x", "why_source": "CHANGELOG",
+        "source": "loop", "item_id": str(stream.id), "delivered_at": "2026-11-22"})
+    assert ledger.deliveries[-1].item_id == stream.id
+
+
+async def test_a_collected_commit_dates_a_request_delivery_too(ledger):
+    ctx = _ctx(ledger)
+    shipped = await _commit(ledger, "abc1234" + "0" * 33, days_ago=4)
+    request = await ledger.create_item("atlas", "request", {"title": "Add a chart"},
+                                       created_by="owner")
+    await tools.record_delivery(ctx, {"what": "Chart added", "why": "the owner asked",
+                                      "why_source": "owner message", "source": "request",
+                                      "item_id": str(request.id), "dedupe_key": "abc1234"})
+    assert ledger.deliveries[-1].delivered_at == shipped and request.status == "delivered"
+
+
+async def test_a_delivery_is_never_dated_in_the_future(ledger):
+    ctx = _ctx(ledger)
+    await _commit(ledger, "abc1234" + "0" * 33, days_ago=-3)          # a clock that ran ahead
+    for extra in ({"delivered_at": "2099-01-01T00:00:00Z", "dedupe_key": "k1"},
+                  {"dedupe_key": "abc1234"}):
+        await tools.record_delivery(ctx, {"what": "Chart", "why": "asked",
+                                          "why_source": "commit", "source": "session", **extra})
+        assert ledger.deliveries[-1].delivered_at <= datetime.now(timezone.utc)
+
+
+async def test_the_date_is_the_newest_of_all_the_commits_a_delivery_names(ledger):
+    ctx = _ctx(ledger)
+    await _commit(ledger, "abc1234" + "0" * 33, days_ago=20)
+    shas = []
+    for n in range(15):                                               # oldest first
+        sha = f"{n:07x}".replace("0", "d") + "3" * 33
+        shas.append(sha)
+        await _commit(ledger, sha, days_ago=19 - n)
+    newest = max(c.committed_at for c in ledger.commits)
+    await tools.record_delivery(ctx, {
+        "what": "Fifteen commits", "why": "asked", "why_source": "commit", "source": "loop",
+        "dedupe_key": "abc1234", "evidence": {"commits": shas}})
+    assert ledger.deliveries[-1].delivered_at == newest
+
 # ── reads ───────────────────────────────────────────────────────────────────
 
 async def test_tools_refuse_cross_desk_item(ledger):
