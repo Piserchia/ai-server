@@ -1,7 +1,7 @@
 ---
 id: spec-2026-12-02-project-desk
 type: spec
-status: proposed
+status: accepted
 date: 2026-12-02
 supersedes: []
 superseded_by: null
@@ -20,10 +20,11 @@ summary: >-
 
 # Project Desk — a dashboard and a staff of project managers (design)
 
-> **Status: PROPOSED 2026-12-02, awaiting owner approval.** Nothing here is
-> built. Decisions the owner made in the 2026-12-02 session are marked
-> **(owner)**; everything else is the author's call and is listed again in §10
-> so it can be checked in one place.
+> **Status: ACCEPTED by the owner 2026-12-02** ("This sounds good"), with one
+> addition asked for and then withdrawn the same day (Claude Duet, §13).
+> Nothing here is built yet. Decisions the owner made in the 2026-12-02
+> session are marked **(owner)**; everything else is the author's call and is
+> listed again in §10 so it can be checked in one place.
 
 ## 0. What this is
 
@@ -94,6 +95,8 @@ Three things get built:
 - PMs or evaluators on non-Claude models.
 - New order paths or anything that touches live money (INV-22 unchanged).
 - A native mobile app (the web app must be usable in a phone browser).
+- A connection to Claude Duet or any other agent that reads email or the web
+  and can then act on the server **(owner, 2026-12-02; §13)**.
 - Migrating old `tasks` rows; multi-user access.
 
 **Anti-goals — failure even if everything "works"**
@@ -593,7 +596,7 @@ Stopping after any phase leaves something whole.
 
 | # | Item | When | Why it is the owner's |
 |---|---|---|---|
-| S1 | Approve this design | now | — |
+| S1 | Approve this design — **done 2026-12-02** | now | — |
 | S2 | One-time intake spend: eight sessions, estimated $40–80 list-equivalent of the subscription window (nothing billed) | phase 1 | It competes with the atlas loops for that week |
 | S3 | Commit a prepared two-line change to `.context/org/ORG.md`: the new division in the index, and one sentence acknowledging that a PM's desk ledger is a second write channel beside gated dispatch | phase 1 | The file is hook-protected. Nothing breaks without it; the org chart just lags |
 | S4 | Put Cloudflare Access in front of the dashboard hostname | phase 1, first "Needs you" card | Account-level, by hand |
@@ -696,3 +699,36 @@ design; each is seeded as a card on the `platform` desk at intake.
   as far as the recon could find, never fire.
 - No audit event records "pushed commit X to repo Y" for Claude-lane jobs.
 
+## 13. Considered and declined: Claude Duet (owner, 2026-12-02)
+
+The owner asked whether the Desk could be integrated with Claude Duet,
+Anthropic's background agent app (research preview since 2026-10-21). Facts
+checked the same day against Anthropic's help page and announcement:
+
+- Duet uses the connectors already connected on the Claude account, checks
+  them every few hours, sends a morning brief, and can be messaged by text or
+  voice. It also has its own browser in the cloud.
+- It reads content written by other people (email, web pages). Anthropic's
+  own page says such content can carry instructions meant to mislead it and
+  that no defence is perfect.
+- The only way in would be a custom connector: a remote MCP endpoint on this
+  server, reachable from Anthropic's cloud on the public internet, with its
+  own credential. Neither Anthropic page says whether custom connectors work
+  in Duet or whether its background checks use them.
+- Duet's work is charged to the same plan limits the server's jobs run on.
+
+**Decision (owner):** not built. The owner will reconsider only if Duet can
+be set up to take direct messages from the owner and nothing else, with no
+email or web reading behind the same agent. As documented on 2026-12-02 it
+cannot: connectors are shared with the whole Claude account, no per-app
+switch for Duet is described, and the browser is built in.
+
+**Standing rule this sets for the Desk:** no agent that reads inbound content
+from other people gets a path to message a PM, answer a card or start work.
+The Desk's own chat and Telegram remain the only ways a request reaches a PM.
+The community "Duet bridge" (a connector into Claude Code sessions on the
+Mac) was ruled out for the same reason and because it bypasses the evaluator
+and review gates.
+
+If this is reopened, the starting point is a one-tool stub connector to
+measure what Duet actually calls and when, before anything else is designed.

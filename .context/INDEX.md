@@ -246,7 +246,7 @@ When you add a new documentation file, add it to this index.
 | Understand the Props site (public card + track record at props.chrispiserchia.com, `/me` owner tools behind a fail-closed CF Access JWT check, in-project scheduler, FanDuel + DraftKings line sources, published read-only DB) | project `~/Documents/repos/sportsbetting`: `.context/CONTEXT.md`, `CLAUDE.md`, `docs/superpowers/specs/2026-11-17-hosting-port-design.md`; `.context/PROJECTS_REGISTRY.md` |
 | See why the upstream model is not trusted yet (290 verified findings; piece-2 rebuild scope) | project `docs/audit/2026-11-06-baseline-audit.md` |
 
-## Additions 2026-12-02 (Project Desk — dashboard + per-project manager agents; PROPOSED)
+## Additions 2026-12-02 (Project Desk — dashboard + per-project manager agents; ACCEPTED 2026-12-02, unbuilt)
 
 | I need to... | Read these |
 |---|---|
