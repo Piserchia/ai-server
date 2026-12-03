@@ -153,6 +153,8 @@ def test_settings_defaults():
     assert fields["desk_enabled"].default is True
     assert fields["desk_weekly_budget_usd"].default == 40.0
     assert fields["desk_system_wakes_per_day"].default == 6
+    assert fields["desk_alerts_enabled"].default is True
+    assert fields["desk_public_url"].default == ""
 
 
 def test_the_production_checkout_is_never_fetched_by_the_collector():

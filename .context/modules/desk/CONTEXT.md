@@ -35,7 +35,8 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
 - **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
   run, collects commits every 10 minutes, writes each open request's check
   note in words, re-wakes a PM whose owner message went unanswered (3 tries),
-  wakes at most one standup per desk per 20 hours.
+  wakes at most one standup per desk per 20 hours, and sends one Telegram
+  message (through the notification outbox) for urgent "Needs you" cards.
 - **PM** — one skill, `pm`, for every desk. Identity comes from the ledger
   through `desk_brief`. Read-only (INV-20), workspace clone, its only write
   channel is the `desk` MCP tools, scoped to the desk in its job payload.
@@ -55,8 +56,8 @@ and strips a `desk` payload key.
 ## Public interface
 
 - `config.load_desks(path=None) -> dict[str, DeskSpec]` (file order, cached per mtime), `get_desk(desk_id)`, `desk_for_job(kind, project_slug, desks) -> str` (project slug, else longest skill prefix, else `platform`). `DeskConfigError` names the desk and field.
-- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload, created_by)`, `DESK_CREATED_BY`.
-- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `list_events`, `event_job_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `open_item_by_source`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
+- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload, created_by)`, `DESK_CREATED_BY`; `needs_alert(item, now)`, `alert_text(cards, base_url=)`, `ALERT_EVENT`.
+- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `list_events`, `event_job_ids`, `alerted_item_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `open_item_by_source`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
 - `collector.collect_once(desks) -> {desk_id: inserted}`; `read_repo(repo) -> (commits, problem)` never raises; `pick_repo_path(repo)`.
 - `actions`: `enqueue_pm(desk_id, mode, *, source, note="", front=False) -> Job | None`; `post_owner_message(desk_id, body)`; `item_action(item_id, action, *, answer=None, days=None)` with `ITEM_ACTIONS = answer|done|snooze|dismiss|nudge|cancel|reopen`; `request_intake(desk_id)`; `ensure_managers(desks)`; `ensure_seed_cards(desks)`. `ActionRefused` / `NotFound` / `WakeFailed` carry the sentence the owner sees. A `pm` row whose queue push fails is cancelled at once (never left `queued`).
 - `tools`: `TOOL_SPECS` (`desk_brief`, `desk_item`, `desk_commits`, `desk_jobs`, `post_message`, `upsert_item`, `update_item`, `record_delivery`, `set_brief`); `call(name, job, args)` — the one entry point, always returns an MCP result; `job_desk(job, desks)`; `render(result)`.
@@ -71,6 +72,8 @@ and strips a `desk` payload key.
 | `DESK_ENABLED` | `1` | `0` = kill switch: the tick does nothing, every Desk POST answers 409, reads still work |
 | `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of desk sessions (kind `pm`) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
 | `DESK_SYSTEM_WAKES_PER_DAY` | `6` | Cap on tick-initiated wakes per desk per UTC day |
+| `DESK_ALERTS_ENABLED` | `1` | `0` = no Telegram message for urgent "Needs you" cards; nothing else changes |
+| `DESK_PUBLIC_URL` | empty | The dashboard's address as the owner opens it (e.g. `https://dashboard.example.com`). When set, an alert ends with a link to the card; when empty it says where to look |
 
 ## Key rules
 
@@ -88,6 +91,7 @@ and strips a `desk` payload key.
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
 - The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
 - Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.
+- An open owner action of severity `high` is told to the owner by Telegram once, ever (`needs_you_alert` event per card); several share one message; two messages are at least ten minutes apart. Manager-written text in that message is made untappable (`rules._alert_plain`): no addresses, no `/commands`, no `@names`. The only link is the Desk's own.
 
 ## Owner items (prepared, not done by any agent)
 
@@ -106,7 +110,7 @@ is started from the Desk ("Brief <name>"), one long session each.
 
 ## Dependencies
 
-- Uses: `src/config.py`, `src/db.py`, `src/models.py`, `src/audit_log.py`, `src/runner/quota.py` (pause state), `src/registry/models.py` (enabled providers, API only).
+- Uses: `src/config.py`, `src/db.py`, `src/models.py`, `src/audit_log.py`, `src/notify/outbox.py` (urgent-card message), `src/runner/quota.py` (pause state), `src/registry/models.py` (enabled providers, API only).
 - Used by: `src/runner/main.py` (`desk_loop`, `is_desk_job`), `src/runner/session.py` via `src/runner/mcp_desk.py`, `src/gateway/web.py` via `src/gateway/desk_api.py`.
 
 ## Testing

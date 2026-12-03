@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 # ── Vocabularies ────────────────────────────────────────────────────────────
 
@@ -213,6 +213,65 @@ def needs_you_key(item: Any) -> tuple:
 def is_snoozed(item: Any, now: datetime) -> bool:
     until = getattr(item, "snoozed_until", None)
     return until is not None and _aware(until) > _aware(now)
+
+
+# ── Urgent "Needs you" alerts (spec §5.9) ───────────────────────────────────
+
+ALERT_EVENT = "needs_you_alert"     # one desk_events row per card told about
+ALERT_SEVERITY = "high"
+ALERT_MAX_LINES = 6
+
+_SCHEME_LINK = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,15}://\S+")
+_WORD_DOT = re.compile(r"(?<=\w)\.(?=\w)")
+_LEADING_SIGIL = re.compile(r"(?<![\w/])([/@#$])(?=\w)")
+_ZWSP = "\u200b"
+
+
+def needs_alert(item: Any, now: datetime) -> bool:
+    """An urgent card the owner is told about outside the Desk: an open,
+    high-severity owner action that is not snoozed."""
+    return (item.kind == "owner_action" and is_open(item.status)
+            and getattr(item, "severity", "normal") == ALERT_SEVERITY
+            and not is_snoozed(item, now))
+
+
+def _alert_plain(text: Any, limit: int) -> str:
+    """One line of manager-written text made safe for a chat message. Telegram
+    turns addresses, `/commands`, `@names` and `#tags` into things a thumb can
+    tap — and a tapped command is SENT to the bot as the owner. So an address
+    with a scheme is dropped, and a zero-width space breaks the rest. The only
+    link in an alert is the Desk's own."""
+    line = " ".join(str(text or "").split())
+    line = _SCHEME_LINK.sub("[link: see the Desk]", line)
+    line = _LEADING_SIGIL.sub(lambda m: m.group(1) + _ZWSP, line)
+    line = _WORD_DOT.sub("." + _ZWSP, line)
+    return clip(line, limit) or ""
+
+
+def alert_text(cards: Sequence[tuple[str, Any]], *, base_url: str = "") -> str:
+    """Pure. The body of the ONE Telegram message for these cards; `cards` is
+    (desk label, card) pairs, most urgent first. Plain text, one line per
+    field. `base_url` is the dashboard's address; empty → no link."""
+    base = (base_url or "").strip().rstrip("/")
+    if len(cards) == 1:
+        label, item = cards[0]
+        lines = [f"{label}: {_alert_plain(item.title, 160)}"]
+        why = _alert_plain(getattr(item, "why", None), 300)
+        if why:
+            lines.append(f"Why: {why}")
+        effort = _alert_plain(getattr(item, "effort", None), 80)
+        if effort:
+            lines.append(f"Effort: {effort}")
+        lines.append(f"{base}/desk#/p/{item.desk_id}/i/{item.id}" if base
+                     else "Open the Desk: it is under Needs you.")
+        return "\n".join(lines)
+    lines = [f"{len(cards)} urgent items need you:"]
+    lines += [f"- {label}: {_alert_plain(item.title, 120)}"
+              for label, item in cards[:ALERT_MAX_LINES]]
+    if len(cards) > ALERT_MAX_LINES:
+        lines.append(f"and {len(cards) - ALERT_MAX_LINES} more")
+    lines.append(f"{base}/desk#/" if base else "Open the Desk: they are under Needs you.")
+    return "\n".join(lines)
 
 
 def board_column(item: Any) -> str | None:

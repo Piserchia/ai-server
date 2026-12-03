@@ -45,6 +45,7 @@ from src.desk import actions, collector, rules, store
 from src.desk.config import load_desks
 from src.desk.store import LedgerUnavailable
 from src.desk.tools import job_desk
+from src.notify.outbox import build_ops_notice, enqueue_notice
 from src.runner import quota
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ NOTE_REFRESH_S = 600           # re-stamp an unchanged check note this often
 REWAKE_AFTER_S = 180           # an owner message unanswered this long, with no pm job
 MAX_REWAKES = 3
 STANDUP_EVERY_H = 20
+ALERT_GAP_S = 600           # at least ten minutes between two urgent-card messages
 _JOB_LOOKBACK = timedelta(days=3)
 
 
@@ -67,6 +69,7 @@ class TickState:
     started: bool = False
     ledger_down_logged: bool = False
     collect_task: asyncio.Task | None = None      # the collection in flight, if any
+    last_alert: datetime | None = None            # when the last urgent-card message went out
 
 
 def _aware(value: datetime) -> datetime:
@@ -271,7 +274,7 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     desks = load_desks()
     summary: dict[str, Any] = {"hired": [], "seeded": 0, "collected": None, "seen_jobs": 0,
                                "notes": 0, "rewoken": [], "gave_up": [], "standups": [],
-                               "held": {}}
+                               "held": {}, "alerts": 0}
     errors: list[str] = []
 
     async def step(name: str, work) -> Any:
@@ -302,6 +305,9 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
             collector.collect_once(desks), name="desk_collect")
         state.last_collect = now
 
+    summary["alerts"] = await step(
+        "alerts", lambda: _alert_needs_you(desks, now, state)) or 0
+
     listed = await step("managers", store.list_managers)
     if listed is not None:
         managers = {m.desk_id: m for m in listed}
@@ -321,6 +327,36 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     return summary
 
 
+async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickState) -> int:
+    """One Telegram message for the urgent "Needs you" cards the owner has not
+    been told about yet (spec §5.9). Every card is told once, ever: the mark
+    is a `rules.ALERT_EVENT` row. Several cards share one message, and two
+    messages are at least ALERT_GAP_S apart, so a briefing that raises five
+    urgent cards is not five buzzes. Returns how many cards were told."""
+    if not settings.desk_alerts_enabled:
+        return 0
+    if state.last_alert is not None and \
+            (now - state.last_alert).total_seconds() < ALERT_GAP_S:
+        return 0
+    items = await store.list_items(kinds=["owner_action"], open_only=True, limit=500)
+    due = [i for i in items if i.desk_id in desks and rules.needs_alert(i, now)]
+    if not due:
+        return 0
+    told = await store.alerted_item_ids([i.id for i in due])
+    due = sorted((i for i in due if i.id not in told), key=rules.needs_you_key)
+    if not due:
+        return 0
+    text = rules.alert_text([(desks[i.desk_id].label, i) for i in due],
+                            base_url=settings.desk_public_url)
+    notice = build_ops_notice(kind="desk_needs_you", severity="warn", text=text)
+    if await enqueue_notice(notice) is None:
+        return 0                    # not queued: the next tick tries again
+    state.last_alert = now
+    for item in due:
+        await store.log_event(item.desk_id, "tick", rules.ALERT_EVENT, item_id=item.id)
+    return len(due)
+
+
 # ── The loop ────────────────────────────────────────────────────────────────
 
 
@@ -334,7 +370,7 @@ async def desk_loop(shutdown: asyncio.Event) -> None:
             summary = await tick_once(datetime.now(timezone.utc), state)
             state.ledger_down_logged = False
             if any(summary.get(k) for k in ("hired", "seeded", "rewoken", "gave_up",
-                                            "standups", "held")):
+                                            "standups", "held", "alerts")):
                 logger.info("desk tick: %s", {k: v for k, v in summary.items() if v})
         except LedgerUnavailable:
             if not state.ledger_down_logged:

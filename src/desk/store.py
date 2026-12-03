@@ -137,6 +137,20 @@ async def event_job_ids(desk_id: str, event: str, since: datetime) -> set[uuid.U
         return {row[0] for row in result.all()}
 
 
+@_ledger
+async def alerted_item_ids(item_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of these cards have already had their urgent alert sent (an
+    `ALERT_EVENT` row exists, however old)."""
+    ids = list(item_ids)
+    if not ids:
+        return set()
+    async with async_session() as s:
+        result = await s.execute(
+            select(DeskEvent.item_id)
+            .where(DeskEvent.event == rules.ALERT_EVENT, DeskEvent.item_id.in_(ids)))
+        return {row[0] for row in result.all()}
+
+
 # ── Managers ────────────────────────────────────────────────────────────────
 
 

@@ -115,6 +115,12 @@ class FakeStore:
                 if e.desk_id == desk_id and e.event == event and e.created_at >= since
                 and e.job_id is not None}
 
+    async def alerted_item_ids(self, item_ids) -> set:
+        self._check()
+        wanted = set(item_ids)
+        return {e.item_id for e in self.events
+                if e.event == rules.ALERT_EVENT and e.item_id in wanted}
+
     # ── managers ────────────────────────────────────────────────────────────
     async def current_manager(self, desk_id):
         self._check()

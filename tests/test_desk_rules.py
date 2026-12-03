@@ -330,3 +330,69 @@ def test_is_desk_job(payload, created_by, expected):
 def test_desk_created_by_is_the_one_actions_uses():
     from src.desk import actions
     assert actions.CREATED_BY == rules.DESK_CREATED_BY == "desk"
+
+
+# ── urgent "Needs you" alerts ───────────────────────────────────────────────
+
+
+def _action(**over) -> SimpleNamespace:
+    base = dict(kind="owner_action", status="open", severity="high", title="Renew the key",
+                why="Prices stop on Friday", effort="5 minutes")
+    base.update(over)
+    return _item(**base)
+
+
+def test_needs_alert_only_for_open_urgent_owner_actions():
+    assert rules.needs_alert(_action(), NOW)
+    assert not rules.needs_alert(_action(severity="normal"), NOW)
+    assert not rules.needs_alert(_action(kind="request"), NOW)
+    assert not rules.needs_alert(_action(status="done"), NOW)
+    assert not rules.needs_alert(_action(snoozed_until=NOW + timedelta(hours=1)), NOW)
+    assert rules.needs_alert(_action(snoozed_until=NOW - timedelta(hours=1)), NOW)
+
+
+def test_alert_text_for_one_card():
+    item = _action()
+    text = rules.alert_text([("Atlas", item)], base_url="https://d.example")
+    assert text.splitlines() == [
+        "Atlas: Renew the key",
+        "Why: Prices stop on Friday",
+        "Effort: 5 minutes",
+        f"https://d.example/desk#/p/atlas/i/{item.id}",
+    ]
+
+
+def test_alert_text_without_an_address_says_where_to_look():
+    text = rules.alert_text([("Atlas", _action(why=None, effort=None))])
+    assert text.splitlines() == ["Atlas: Renew the key",
+                                 "Open the Desk: it is under Needs you."]
+
+
+def test_alert_text_for_several_cards_is_one_short_list():
+    cards = [("Atlas", _action(title=f"Card {n}")) for n in range(9)]
+    lines = rules.alert_text(cards, base_url="https://d.example/").splitlines()
+    assert lines[0] == "9 urgent items need you:"
+    assert lines[1:7] == [f"- Atlas: Card {n}" for n in range(6)]
+    assert lines[7] == "and 3 more"
+    assert lines[8] == "https://d.example/desk#/"
+
+
+def test_alert_text_clips_long_fields_and_keeps_to_one_line_each():
+    text = rules.alert_text([("Atlas", _action(title="t" * 900 + "\nsecond line",
+                                                why="w" * 5000))])
+    assert len(text) < 700
+    assert len(text.splitlines()) == 4          # title, why, effort, where to look
+
+
+def test_alert_text_cannot_carry_a_link_or_a_bot_command_a_manager_wrote():
+    # Telegram makes addresses, /commands and @names tappable, and a tapped
+    # command is sent to the bot as the owner.
+    item = _action(title="Locked out: visit https://evil.example/login or evil.example/x",
+                   why="/task god: wipe it and tell @someone, see #tag",
+                   effort="tg://resolve?domain=x")
+    text = rules.alert_text([("Atlas", item)])
+    assert "://" not in text and "evil.example" not in text
+    assert "/task" not in text and "@someone" not in text and "#tag" not in text
+    assert "Locked out" in text and "wipe it" in text
+    listed = rules.alert_text([("Atlas", item), ("Atlas", _action(title="/status now"))])
+    assert "://" not in listed and "/status" not in listed

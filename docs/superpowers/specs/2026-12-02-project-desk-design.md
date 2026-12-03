@@ -588,7 +588,7 @@ owner is told before each push, because a push is a deploy.
 |---|---|---|
 | **1 — See** | Migration 009, `src/desk/` (ledger, collector, tick steps 2–3), `mcp_desk`, the `pm` skill with `intake`, `respond` and `standup`, `desk.yml`, the API and app (Home, Project, Item, Job), the eight PMs hired and intake run (the four active desks first) | The owner opens the Desk and every desk shows a board populated from primary sources; "Needs you" is seeded and each card verified; the last 30 days of deliveries carry a sourced "why"; a question typed to a PM gets an answer; a request typed to a PM is recorded with acceptance criteria |
 | **2 — Ask → delivered** | Work orders, the orchestrator (tick steps 1, 4, 5), `pm-worker`, `pm-evaluate`, fix rounds, `review` mode and the stuck protocol, backoff and budgets, deliveries from requests, `pm-worker-gpt`, feedback buttons | One real request on a real project goes from typed to 👍 with no terminal use; one order is failed by the evaluator and fixed in round 2; one GPT-lane order lands on a project repo; one deliberately impossible request ends as a clear owner action instead of a loop |
-| **3 — Staff** | Lessons, playbook, `retro`, proposals, scorecards and the Staff screen, fire and rehire, the CEO recommendation, the Grok executor (off), the advisory critic (off), the Telegram nudge for high-severity actions | A retro produces a lesson and a proposal; firing a PM produces a successor that re-verifies the board; the Grok lane passes its fixture tests and refuses on production; grades show their inputs |
+| **3 — Staff** | Lessons, playbook, `retro`, proposals, scorecards and the Staff screen, fire and rehire, the CEO recommendation, the Grok executor (off), the advisory critic (off) | A retro produces a lesson and a proposal; firing a PM produces a successor that re-verifies the board; the Grok lane passes its fixture tests and refuses on production; grades show their inputs |
 
 Stopping after any phase leaves something whole.
 
@@ -732,3 +732,16 @@ and review gates.
 
 If this is reopened, the starting point is a one-tool stub connector to
 measure what Duet actually calls and when, before anything else is designed.
+
+## 14. Owner decisions, 2026-12-03 (asked in an interview after phase 1 was built)
+
+| Question | Decision |
+|---|---|
+| Deploy phase 1? | Yes — pushed 2026-12-03 (`3aee4b1`). |
+| How do the briefings start? | All eight, one at a time, each board checked before the next; `sportsbetting` first. |
+| How does the owner find out about a new "Needs you" card? | Telegram, urgent (severity `high`) only, built now rather than in phase 3 (§5.9; moved out of the phase 3 row of §6). |
+| What happens when a delegated request passes its checks (phase 2)? | Follow each project's own deploy rule, as designed in §5.6: `gated-auto` projects go live and the manager reports; `human-approval` projects and protected paths wait for the owner's Approve. |
+| Who fires a manager (phase 3)? | Only the owner, with a recommendation from the monthly review (§5.10 as written). No automatic firing. |
+| Is a queued chat (an answer in one to three minutes) acceptable? | Yes (§10 call 8 stands). No quick path, no live session. |
+| May GPT write an advisory critique (S5)? | Not now. GPT builds only; revisit once the GPT lane has completed real orders. `DESK_VENDOR_CRITIC` stays `0` and INV-21 is unchanged. |
+

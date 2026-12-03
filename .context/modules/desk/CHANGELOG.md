@@ -2,6 +2,20 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-03 — Urgent "Needs you" cards send one Telegram message
+
+**Agent task**: spec §5.9 ("High-severity actions also send one Telegram message through the existing outbox"), pulled forward from phase 3 on the owner's decision of 2026-12-03 (asked: "how should you find out?" — answered: "Telegram, urgent only, now").
+**Files changed**:
+- `src/desk/rules.py` — `needs_alert(item, now)` (open owner action, severity `high`, not snoozed), `alert_text(cards, base_url=)` (one message: a single card shows title, why, effort and where to look; several cards are a short list, six lines then "and N more"), `ALERT_EVENT`.
+- `src/desk/store.py` — `alerted_item_ids(item_ids)`.
+- `src/desk/tick.py` — step `alerts` (`_alert_needs_you`), `ALERT_GAP_S = 600`, `TickState.last_alert`.
+- `src/config.py`, `.env.example` — `DESK_ALERTS_ENABLED` (default on), `DESK_PUBLIC_URL` (default empty).
+- `src/notify/` — ops kind `desk_needs_you` (see that module's changelog).
+- Tests: `tests/test_desk_rules.py`, `tests/test_desk_tick.py`, `tests/test_desk_config.py`, `tests/test_notify_telegram.py`, `tests/test_desk_store_pg.py`, `tests/desk_fakes.py`.
+**Why**: as built, nothing told the owner that a card was waiting; they had to open the Desk.
+**Side effects**: the launch card "Put Cloudflare Access in front of the dashboard hostname" is `high`, so the first tick after this deploys sends one message for it. A card is told about once, ever (the mark is a `needs_you_alert` row in `desk_events`); snoozing delays an untold card, it does not re-announce a told one. No message when `DESK_ENABLED=0`.
+**Gotchas discovered**: see `skills/GOTCHAS.md` — manager-written text in a Telegram message must not be tappable.
+
 ## 2026-12-02 — Review fix pass (independent whole-branch review: "LGTM with fixes")
 
 **Agent task**: Project Desk phase 1, Task 13 — the final review's Critical and Important findings, fixed test-first in one pass.

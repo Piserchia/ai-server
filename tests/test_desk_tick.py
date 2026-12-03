@@ -56,6 +56,20 @@ async def world(monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "desk_weekly_budget_usd", 40.0)
     monkeypatch.setattr(settings, "desk_system_wakes_per_day", 6)
     fake.redis = fake_redis
+
+    # Urgent-card alerts go to a recorder, never to the real outbox.
+    fake.notices = []
+    fake.notice_fails = False
+
+    async def enqueue_notice(notice):
+        if fake.notice_fails:
+            return None
+        fake.notices.append(notice)
+        return uuid.uuid4()
+
+    monkeypatch.setattr(tick, "enqueue_notice", enqueue_notice)
+    monkeypatch.setattr(settings, "desk_alerts_enabled", True)
+    monkeypatch.setattr(settings, "desk_public_url", "")
     return fake
 
 
@@ -215,6 +229,124 @@ async def test_check_note_says_when_no_manager_is_active(world):
     item = await world.create_item("atlas", "request", {"title": "x"}, created_by="owner")
     await tick.tick_once(now, state)
     assert item.check_note == "Not delivered: no manager is active on this desk"
+
+
+# ── urgent "Needs you" alerts ───────────────────────────────────────────────
+
+
+async def _urgent(world, desk_id="atlas", **over):
+    fields = {"title": "Renew the data key", "why": "Prices stop updating on Friday",
+              "unblocks": "the nightly refresh", "steps": ["Log in", "Renew"],
+              "effort": "5 minutes", "source_ref": f"docs/OWNER.md#{uuid.uuid4().hex[:6]}",
+              "severity": "high"}
+    fields.update(over)
+    return await world.create_item(desk_id, "owner_action", fields, created_by="pm:Ledger")
+
+
+async def _started(world):
+    """A tick state past the first run, with the launch cards' alert out of the way."""
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    world.notices.clear()
+    state.last_alert = None
+    return state, now
+
+
+def _alert_marks(world, desk_id="atlas"):
+    return [e.item_id for e in world.events
+            if e.event == "needs_you_alert" and e.desk_id == desk_id]
+
+
+async def test_a_seeded_urgent_card_is_alerted_on_the_first_tick(world):
+    out = await tick.tick_once(_now(), TickState())
+    assert out["alerts"] == 1 and len(world.notices) == 1
+    notice = world.notices[0]
+    assert notice.notice_kind == "desk_needs_you" and notice.severity == "warn"
+    assert "Cloudflare Access" in notice.body and DESKS["platform"].label in notice.body
+
+
+async def test_an_urgent_card_is_alerted_exactly_once(world):
+    state, now = await _started(world)
+    item = await _urgent(world)
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 1 and len(world.notices) == 1
+    body = world.notices[0].body
+    assert "Renew the data key" in body and DESKS["atlas"].label in body
+    assert _alert_marks(world) == [item.id]
+    out = await tick.tick_once(now + timedelta(seconds=120 + tick.ALERT_GAP_S), state)
+    assert out["alerts"] == 0 and len(world.notices) == 1
+
+
+async def test_ordinary_snoozed_and_closed_cards_are_not_alerted(world):
+    state, now = await _started(world)
+    await _urgent(world, severity="normal")
+    await _urgent(world, snoozed_until=now + timedelta(days=1))
+    await _urgent(world, status="done")
+    await world.create_item("atlas", "request", {"title": "x", "severity": "high"},
+                            created_by="owner")
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 0 and world.notices == []
+
+
+async def test_several_urgent_cards_make_one_message(world):
+    state, now = await _started(world)
+    for title in ("One", "Two", "Three"):
+        await _urgent(world, title=title)
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 3 and len(world.notices) == 1
+    body = world.notices[0].body
+    assert body.startswith("3 urgent items need you")
+    assert all(title in body for title in ("One", "Two", "Three"))
+    assert len(_alert_marks(world)) == 3
+
+
+async def test_alert_messages_keep_a_gap(world):
+    state, now = await _started(world)
+    await _urgent(world, title="First")
+    await tick.tick_once(now + timedelta(seconds=60), state)
+    await _urgent(world, title="Second")
+    out = await tick.tick_once(now + timedelta(seconds=120), state)
+    assert out["alerts"] == 0 and len(world.notices) == 1
+    out = await tick.tick_once(now + timedelta(seconds=60 + tick.ALERT_GAP_S), state)
+    assert out["alerts"] == 1 and "Second" in world.notices[1].body
+
+
+async def test_an_alert_that_could_not_be_queued_is_tried_again(world):
+    state, now = await _started(world)
+    await _urgent(world)
+    world.notice_fails = True
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 0 and _alert_marks(world) == []
+    world.notice_fails = False
+    out = await tick.tick_once(now + timedelta(seconds=120), state)
+    assert out["alerts"] == 1 and len(_alert_marks(world)) == 1
+
+
+async def test_alerts_can_be_switched_off(world, monkeypatch):
+    monkeypatch.setattr(settings, "desk_alerts_enabled", False)
+    out = await tick.tick_once(_now(), TickState())
+    assert out["alerts"] == 0 and world.notices == []
+
+
+async def test_an_alert_links_to_the_card_when_the_address_is_set(world, monkeypatch):
+    monkeypatch.setattr(settings, "desk_public_url", "https://desk.example/")
+    state, now = await _started(world)
+    item = await _urgent(world)
+    await tick.tick_once(now + timedelta(seconds=60), state)
+    assert f"https://desk.example/desk#/p/atlas/i/{item.id}" in world.notices[0].body
+
+
+async def test_a_failing_alert_step_does_not_stop_the_tick(world, monkeypatch, caplog):
+    state, now = await _started(world)
+    await _urgent(world)
+
+    async def boom(notice):
+        raise RuntimeError("outbox down")
+
+    monkeypatch.setattr(tick, "enqueue_notice", boom)
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 0 and any(e.startswith("alerts") for e in out["errors"])
 
 
 # ── unanswered owner messages ───────────────────────────────────────────────

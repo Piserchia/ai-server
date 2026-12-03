@@ -317,3 +317,13 @@ async def test_events_and_wake_counts(pg_ledger):
     assert await store.count_events("atlas", "pm_wake_system", day_start) == 1
     assert await store.event_job_ids("atlas", "pm_job_seen", day_start) == {job_id}
     assert await store.event_job_ids("pickem", "pm_job_seen", day_start) == set()
+
+
+async def test_alerted_item_ids(pg_ledger):
+    a, b, c = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    await store.log_event("atlas", "tick", "needs_you_alert", item_id=a)
+    await store.log_event("pickem", "tick", "needs_you_alert", item_id=b)
+    await store.log_event("atlas", "tick", "item_updated", item_id=c)   # another event kind
+    assert await store.alerted_item_ids([a, b, c]) == {a, b}
+    assert await store.alerted_item_ids([c]) == set()
+    assert await store.alerted_item_ids([]) == set()

@@ -115,6 +115,12 @@ class Settings(BaseSettings):
     desk_enabled: bool = True
     desk_weekly_budget_usd: float = 40.0
     desk_system_wakes_per_day: int = 6
+    # An urgent "Needs you" card (severity high) sends one Telegram message
+    # through the notification outbox. DESK_ALERTS_ENABLED=0 stops only that.
+    # DESK_PUBLIC_URL is the dashboard's address as the owner opens it; when
+    # set, an alert ends with a link to the card.
+    desk_alerts_enabled: bool = True
+    desk_public_url: str = ""
 
     # Domain (Phase 3+)
     server_domain: str = ""
