@@ -2,6 +2,18 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The ledger store
+
+**Agent task**: Project Desk phase 1, Task 4.
+**Files changed**:
+- `src/desk/store.py` — every statement against `desk_*` (managers, items, messages, deliveries, commits, events) and the read-only `jobs` queries the Desk needs (`recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`), plus `counts_by_desk`. A missing table (SQLSTATE 42P01) is raised as `LedgerUnavailable`.
+- `tests/desk_pg.py` — opt-in fixture: derives an `aiserver_desk_test_*` database, runs the real alembic chain into it, drops it; refuses any other name.
+- `tests/test_desk_store_pg.py` — 2 always-on tests, 14 round-trips that run with `AI_SERVER_RUN_DB_TESTS=1`.
+
+**Why**: one module owns the SQL so the rules stay pure and the web process and the runner share one definition of every write.
+
+**Side effects**: none on existing code. Gotcha recorded in `skills/GOTCHAS.md`: run the opt-in tests with a `POSTGRES_DSN` whose database name does not exist (the fixtures replace the name), so nothing unpatched can reach a real database.
+
 ## 2026-12-02 — Pure ledger rules
 
 **Agent task**: Project Desk phase 1, Task 3.

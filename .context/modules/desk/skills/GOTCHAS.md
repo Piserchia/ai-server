@@ -13,3 +13,21 @@
 
 <!-- Append entries below this marker. Do not delete the marker. -->
 <!-- APPEND_ENTRIES_BELOW -->
+
+## 2026-12-02 — Running the opt-in database tests safely
+
+`AI_SERVER_RUN_DB_TESTS=1` switches off the conftest guard that dead-ends the
+DSN, and the dev `.env` DSN is the production database. The desk fixtures
+(`tests/desk_pg.py`) and the migration test both REPLACE the database name
+with a throwaway one, so pass a DSN whose database does not exist:
+
+```bash
+REAL=$(grep -E '^POSTGRES_DSN=' .env | cut -d= -f2-)
+POSTGRES_DSN="${REAL%/*}/aiserver_never_prod" AI_SERVER_RUN_DB_TESTS=1 \
+  pytest tests/test_desk_store_pg.py tests/test_migrations.py::test_migrations_apply_cleanly
+```
+
+Never run the whole suite with the flag and the real DSN: any test that
+forgot to patch a session would write to production (it happened once,
+2026-10-22).
+
