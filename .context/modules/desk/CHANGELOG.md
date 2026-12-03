@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The tick
+
+**Agent task**: Project Desk phase 1, Task 9.
+**Files changed**:
+- `src/desk/tick.py` — `desk_loop(shutdown)` and `tick_once(now, state)`: first-run hiring and seeding; the collector every 10 minutes; manager bookkeeping from finished `pm` jobs (`pm_job_seen` events make it once per job); a check note in words on every open request (rewritten when the words change or every 10 minutes); re-wake of a manager whose owner message is 3 minutes unanswered with no `pm` job in flight (3 tries, then a system message in the chat); one standup wake per desk per 20 hours when something happened, behind `rules.may_system_wake`.
+- `tests/test_desk_tick.py`.
+
+**Why**: the "timer" the owner asked for must cost nothing when nothing changed. Everything here is SQL and git; the only spend is a wake, and a wake is one ordinary queued job.
+
+**Side effects**: the standup wake is pulled forward from the spec's Phase 2 (boards would go stale the day after intake otherwise). `orders_enabled` is hard-coded false until Phase 2, so a planned request's note reads "building from the Desk is not switched on yet".
+
 ## 2026-12-02 — The `pm` skill and the Project Office charter
 
 **Agent task**: Project Desk phase 1, Task 8.

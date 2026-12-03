@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — a fifth runner task (`desk_loop`); desk jobs skip escalation, the failure card and learning extraction
+
+**Agent task**: Project Desk phase 1, Task 9 (plan-2026-12-02-project-desk-phase1).
+**Files changed**:
+- `src/runner/main.py` — `main()` starts `desk_loop(_shutdown)` (`src/desk/tick.py`) beside the job loop, scheduler, cancel listener and event loop. `_maybe_escalate` returns at once for a job whose payload carries a `desk` mapping (audit `escalation_skipped reason="desk job"`). `_enqueue_job_notice` writes no outbox row for such a job. The learning extractor is skipped for it. All three go through `src.desk.rules.is_desk_job(payload)`.
+- `tests/test_desk_tick.py` — the hooks, and that `main()` creates the task.
+
+**Why**: the Desk retries its own jobs (the tick re-wakes a manager three times, then says so in the chat), and it shows their failures itself. A second retry chain, a Telegram card per failed PM job and a classifier session per PM job would be spend and noise no desk budget counts (spec §5.9, §8).
+
+**Side effects**: `desk_loop` is supervised like the other four tasks — if it ever RETURNED while `_shutdown` is unset the runner would restart. It catches every exception itself and idles (one WARNING) when the `desk_*` tables are missing. Jobs without `payload.desk` behave exactly as before. The event loop's skill-failure trigger is unchanged: three failed `pm` jobs in its window still spawn one `self-diagnose`, like any other skill.
+
 ## 2026-12-02 — `desk` MCP server for the `pm` skill (Project Desk phase 1)
 
 **Agent task**: Project Desk phase 1, Task 7 (plan-2026-12-02-project-desk-phase1).

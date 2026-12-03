@@ -57,6 +57,8 @@ from src.registry import models as models_registry
 from src.registry.manifest import Manifest, coerce_env_names
 from src.registry.skills import load as load_skill
 from src.runner import router
+from src.desk.rules import is_desk_job
+from src.desk.tick import desk_loop
 from src.runner.events import event_loop
 from src.runner.learning import maybe_extract_and_enqueue as maybe_extract_learning
 from src.runner.reconcile import reconcile_orphaned_jobs, requeue_stranded_queued
@@ -732,7 +734,11 @@ async def _process_job(job_id: uuid.UUID) -> None:
         is_internal = _is_internal_kind
         is_internal_skill = (job.resolved_skill or "").startswith("_")
         is_escalation = bool((job.payload or {}).get("escalated_from"))
-        if not is_internal and not is_internal_skill and not is_escalation:
+        # Project Desk jobs are skipped too: a PM's learnings are desk
+        # lessons in the ledger, not module GOTCHAS, and the extra classifier
+        # session is overhead no desk budget counts.
+        is_desk = is_desk_job(job.payload)
+        if not is_internal and not is_internal_skill and not is_escalation and not is_desk:
             try:
                 learning_summary = (result or {}).get("summary", "") if result else ""
                 await maybe_extract_learning(str(job_id), learning_summary)
@@ -1240,6 +1246,13 @@ async def _maybe_escalate(job: Job) -> None:
     - Level 3: Give up, notify user
     """
     payload = job.payload or {}
+    if is_desk_job(payload):
+        # Project Desk jobs (pm today; workers and evaluators in phase 2) are
+        # retried by the Desk itself — the tick re-wakes a manager, a work
+        # order counts its own rounds. A second retry chain here would spend
+        # sessions no desk budget accounts for (spec §8).
+        audit_log.append(str(job.id), "escalation_skipped", reason="desk job")
+        return
     current_level = payload.get("escalation_level", 0)
 
     if current_level >= 3:
@@ -1452,6 +1465,10 @@ async def _enqueue_job_notice(job_id: uuid.UUID, status: str) -> None:
     async with async_session() as s:
         job = await s.get(Job, job_id)
         if job is None:
+            return
+        if is_desk_job(getattr(job, "payload", None)):
+            # No Telegram card for a Project Desk job, failed or not: the
+            # Desk shows it, and the tick is what reacts (spec §5.9).
             return
         parent = await s.get(Job, job.parent_job_id) if job.parent_job_id else None
     kwargs = job_notice_kwargs(job)
@@ -2285,6 +2302,10 @@ async def main() -> int:
         asyncio.create_task(_scheduler_loop(), name="scheduler_loop"),
         asyncio.create_task(_cancel_listener(), name="cancel_listener"),
         asyncio.create_task(event_loop(_shutdown), name="event_loop"),
+        # Project Desk (2026-12-02): the free once-a-minute ledger tick. It
+        # catches its own errors — it must never return while _shutdown is
+        # unset, or the supervision below restarts the whole runner.
+        asyncio.create_task(desk_loop(_shutdown), name="desk_loop"),
     ]
     # Supervise: if ANY subsystem exits on its own (not via _shutdown), bring the
     # whole process down so launchd KeepAlive restarts a clean one. A limping

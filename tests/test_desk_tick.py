@@ -1,0 +1,425 @@
+"""The desk tick: the free once-a-minute check, and the runner hooks that
+keep desk jobs out of the escalation chain and the Telegram failure card."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.config import settings
+from src.db import QUEUE_JOBS
+from src.desk import actions, tick
+from src.desk.config import load_desks
+from src.desk.store import LedgerUnavailable
+from src.desk.tick import TickState
+from tests.desk_fakes import FakeStore
+
+REPO = Path(__file__).resolve().parent.parent
+DESKS = load_desks(REPO / "desk.yml")
+PM_PAYLOAD = {"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@pytest.fixture
+async def world(monkeypatch, fake_redis):
+    fake = FakeStore()
+    fake.collect_calls = 0
+    fake.paused = False
+
+    async def collect_once(desks):
+        fake.collect_calls += 1
+        return {d: 0 for d in desks}
+
+    async def is_paused():
+        return fake.paused, None, ""
+
+    for module in (tick, actions):
+        monkeypatch.setattr(module, "store", fake)
+        monkeypatch.setattr(module, "load_desks", lambda: DESKS)
+        monkeypatch.setattr(module, "redis", fake_redis)
+    monkeypatch.setattr(actions, "async_session", fake.session_factory())
+    monkeypatch.setattr(tick.collector, "collect_once", collect_once)
+    monkeypatch.setattr(tick.quota, "is_paused", is_paused)
+    monkeypatch.setattr(settings, "desk_enabled", True)
+    monkeypatch.setattr(settings, "desk_weekly_budget_usd", 40.0)
+    monkeypatch.setattr(settings, "desk_system_wakes_per_day", 6)
+    fake.redis = fake_redis
+    return fake
+
+
+def _pm_jobs(fake, desk_id="atlas"):
+    return [j for j in fake.jobs if j.kind == "pm"
+            and (j.payload or {}).get("desk", {}).get("desk_id") == desk_id]
+
+
+# ── basics ──────────────────────────────────────────────────────────────────
+
+async def test_disabled_tick_does_nothing(world, monkeypatch):
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    out = await tick.tick_once(_now(), TickState())
+    assert out == {"disabled": True}
+    assert world.managers == [] and world.collect_calls == 0
+
+
+async def test_first_tick_hires_and_seeds_once(world):
+    state = TickState()
+    out = await tick.tick_once(_now(), state)
+    assert sorted(out["hired"]) == sorted(DESKS) and out["seeded"] == 3
+    assert state.started is True
+    out = await tick.tick_once(_now(), state)
+    assert out["hired"] == [] and out["seeded"] == 0
+    assert len(world.managers) == 8
+    assert len([i for i in world.items if i.source == "seed"]) == 3
+
+
+async def test_collect_interval(world):
+    state = TickState()
+    start = _now()
+    await tick.tick_once(start, state)
+    await tick.tick_once(start + timedelta(seconds=60), state)
+    await tick.tick_once(start + timedelta(seconds=599), state)
+    assert world.collect_calls == 1
+    await tick.tick_once(start + timedelta(seconds=600), state)
+    assert world.collect_calls == 2
+
+
+async def test_check_notes_written_only_on_change(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    item = await world.create_item("atlas", "request", {"title": "Add a chart"},
+                                   created_by="owner")
+    item.created_at = now - timedelta(hours=2)
+    out = await tick.tick_once(now, state)
+    assert out["notes"] == 1
+    assert item.check_note == "Not delivered: recorded 2 h ago, not planned yet"
+    assert item.checked_at == now
+    # same words a minute later → not rewritten
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["notes"] == 0 and item.checked_at == now
+    # still the same words, but the stamp is ten minutes old → refreshed
+    out = await tick.tick_once(now + timedelta(seconds=tick.NOTE_REFRESH_S), state)
+    assert out["notes"] == 1
+    # the words changed → rewritten at once
+    item.status = "delivered"
+    out = await tick.tick_once(now + timedelta(seconds=tick.NOTE_REFRESH_S + 60), state)
+    assert out["notes"] == 1 and item.check_note == "Delivered"
+
+
+async def test_check_note_says_when_no_manager_is_active(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    (await world.current_manager("atlas")).status = "paused"
+    item = await world.create_item("atlas", "request", {"title": "x"}, created_by="owner")
+    await tick.tick_once(now, state)
+    assert item.check_note == "Not delivered: no manager is active on this desk"
+
+
+# ── unanswered owner messages ───────────────────────────────────────────────
+
+async def test_unanswered_message_rewake_caps_at_three(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    message = await world.add_message("atlas", "owner", "why did the build fail?")
+    message.created_at = now - timedelta(seconds=tick.REWAKE_AFTER_S + 1)
+
+    for attempt in (1, 2, 3):
+        out = await tick.tick_once(now + timedelta(minutes=attempt), state)
+        assert out["rewoken"] == ["atlas"], attempt
+        assert message.wake_attempts == attempt
+        job = _pm_jobs(world)[-1]
+        assert job.payload["desk"]["mode"] == "respond"
+        assert (await world.redis.lrange(QUEUE_JOBS, 0, 0)) == [str(job.id)]   # at the front
+        job.status = "failed"                     # the job died without answering
+
+    out = await tick.tick_once(now + timedelta(minutes=4), state)
+    assert out["rewoken"] == [] and out["gave_up"] == ["atlas"]
+    assert message.answered_at is not None
+    system = world.messages[-1]
+    assert system.author == "system"
+    assert system.body == ("Ledger did not answer after 3 tries. The failed jobs are in "
+                           "the activity feed below.")
+    assert len(_pm_jobs(world)) == 3
+
+    out = await tick.tick_once(now + timedelta(minutes=5), state)
+    assert out["rewoken"] == [] and out["gave_up"] == []
+    assert len(_pm_jobs(world)) == 3 and len(world.messages) == 2
+
+
+async def test_no_rewake_while_pm_in_flight(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    message = await world.add_message("atlas", "owner", "hello?")
+    message.created_at = now - timedelta(minutes=30)
+    world.add_job(status="running", payload=PM_PAYLOAD)
+    out = await tick.tick_once(now, state)
+    assert out["rewoken"] == [] and message.wake_attempts == 0
+
+
+async def test_fresh_message_is_left_to_the_api_wake(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    await world.add_message("atlas", "owner", "just sent")       # seconds old
+    out = await tick.tick_once(now, state)
+    assert out["rewoken"] == [] and _pm_jobs(world) == []
+
+
+# ── standup ─────────────────────────────────────────────────────────────────
+
+def _manager(**over) -> SimpleNamespace:
+    base = dict(status="active", last_intake_at=None, last_standup_at=None)
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def test_standup_due_rules():
+    now = _now()
+    hours = lambda n: now - timedelta(hours=n)                      # noqa: E731
+    due = tick.standup_due
+    # never briefed → never
+    assert not due(_manager(), last_activity_at=hours(1), now=now)
+    # briefed 21 h ago, activity since → due
+    assert due(_manager(last_intake_at=hours(21)), last_activity_at=hours(2), now=now)
+    # activity since the last standup, but that standup was 5 h ago → not yet
+    assert not due(_manager(last_intake_at=hours(90), last_standup_at=hours(5)),
+                   last_activity_at=hours(1), now=now)
+    # 21 h since the last standup and something happened → due
+    assert due(_manager(last_intake_at=hours(90), last_standup_at=hours(21)),
+               last_activity_at=hours(3), now=now)
+    # nothing happened since → not due, however long it has been
+    assert not due(_manager(last_intake_at=hours(90), last_standup_at=hours(40)),
+                   last_activity_at=hours(41), now=now)
+    assert not due(_manager(last_intake_at=hours(90)), last_activity_at=None, now=now)
+    # a later re-intake counts as the reference point
+    assert not due(_manager(last_intake_at=hours(2), last_standup_at=hours(40)),
+                   last_activity_at=hours(1), now=now)
+    # paused manager → never
+    assert not due(_manager(status="paused", last_intake_at=hours(30)),
+                   last_activity_at=hours(1), now=now)
+
+
+async def _briefed_desk_with_activity(world, state, now):
+    await tick.tick_once(now, state)                                # hires, seeds, collects
+    manager = await world.current_manager("atlas")
+    manager.last_intake_at = now - timedelta(hours=30)
+    await world.add_commits([dict(
+        desk_id="atlas", repo="atlas", sha="a" * 40, author="A", subject="work",
+        body=None, committed_at=now - timedelta(hours=1), job_id=None, order_id=None)])
+    return manager
+
+
+async def test_standup_enqueued_once_per_window(world):
+    state = TickState()
+    now = _now()
+    await _briefed_desk_with_activity(world, state, now)
+    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == ["atlas"]
+    job = _pm_jobs(world)[-1]
+    assert job.payload["desk"]["mode"] == "standup"
+    assert job.payload["model"] == "claude-sonnet-4-6"
+    # the job failed; the next pass must NOT try again inside the window
+    job.status = "failed"
+    out = await tick.tick_once(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == [] and len(_pm_jobs(world)) == 1
+
+
+async def test_standup_counts_non_desk_jobs_as_activity_but_not_pm_jobs(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    manager = await world.current_manager("atlas")
+    manager.last_intake_at = now - timedelta(hours=30)
+    world.add_job(status="completed", payload=PM_PAYLOAD, created_at=now - timedelta(hours=1))
+    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == []                 # a PM job is not project activity
+    world.add_job(kind="atlas-build", status="completed", payload={"project_slug": "atlas"},
+                  created_at=now - timedelta(hours=1))
+    out = await tick.tick_once(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == ["atlas"]
+
+
+@pytest.mark.parametrize("setup, reason", [
+    ("paused", "claude window paused"),
+    ("busy", "queue is busy"),
+    ("capped", "daily wake cap reached"),
+    ("budget", "weekly desk budget used"),
+])
+async def test_standup_respects_budget_and_pause(world, monkeypatch, setup, reason):
+    state = TickState()
+    now = _now()
+    await _briefed_desk_with_activity(world, state, now)
+    if setup == "paused":
+        world.paused = True
+    elif setup == "busy":
+        await world.redis.rpush(QUEUE_JOBS, *[f"job-{n}" for n in range(8)])
+    elif setup == "capped":
+        monkeypatch.setattr(settings, "desk_system_wakes_per_day", 0)
+    elif setup == "budget":
+        world.add_job(status="completed", payload=PM_PAYLOAD, cost_usd_list=41.0,
+                      created_at=now - timedelta(days=1))
+    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == [] and out["held"] == {"atlas": reason}
+    assert [j for j in _pm_jobs(world) if j.payload["desk"]["mode"] == "standup"] == []
+
+
+async def test_no_standup_while_a_pm_job_is_in_flight(world):
+    state = TickState()
+    now = _now()
+    await _briefed_desk_with_activity(world, state, now)
+    world.add_job(status="running", payload=PM_PAYLOAD)
+    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == []
+
+
+# ── manager bookkeeping ─────────────────────────────────────────────────────
+
+async def test_manager_timestamps_follow_completed_jobs(world):
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    manager = await world.current_manager("atlas")
+    done_at = now - timedelta(minutes=5)
+    intake = world.add_job(status="completed", completed_at=done_at, payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "intake"}})
+    out = await tick.tick_once(now, state)
+    assert out["seen_jobs"] == 1 and manager.last_intake_at == done_at
+    assert manager.last_standup_at is None and manager.failed_streak == 0
+
+    for n in (1, 2):
+        world.add_job(status="failed", completed_at=now, payload=PM_PAYLOAD)
+        await tick.tick_once(now, state)
+        assert manager.failed_streak == n
+    await tick.tick_once(now, state)                       # seen once, counted once
+    assert manager.failed_streak == 2
+
+    standup_at = now + timedelta(minutes=1)
+    world.add_job(status="completed", completed_at=standup_at, payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    await tick.tick_once(now + timedelta(minutes=2), state)
+    assert manager.last_standup_at == standup_at and manager.failed_streak == 0
+    assert manager.last_intake_at == done_at
+    assert world.event_names("atlas").count("pm_job_seen") == 4
+    assert intake.id in {e.job_id for e in world.events if e.event == "pm_job_seen"}
+
+
+# ── the loop ────────────────────────────────────────────────────────────────
+
+async def test_loop_survives_a_failing_tick(monkeypatch, caplog):
+    calls: list[int] = []
+    shutdown = asyncio.Event()
+
+    async def flaky(now, state):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("boom")
+        if len(calls) in (2, 3):
+            raise LedgerUnavailable("desk ledger tables are missing")
+        if len(calls) >= 5:
+            shutdown.set()
+        return {}
+
+    monkeypatch.setattr(tick, "tick_once", flaky)
+    monkeypatch.setattr(tick, "TICK_SECONDS", 0.01)
+    with caplog.at_level("WARNING", logger="src.desk.tick"):
+        await asyncio.wait_for(tick.desk_loop(shutdown), timeout=5)
+    assert len(calls) >= 5
+    text = caplog.text
+    assert "desk tick failed (non-fatal)" in text
+    assert text.count("the tick is idle until migration 009 runs") == 1   # logged once
+
+
+async def test_loop_stops_promptly_on_shutdown(monkeypatch):
+    async def quiet(now, state):
+        return {}
+
+    shutdown = asyncio.Event()
+    monkeypatch.setattr(tick, "tick_once", quiet)
+    task = asyncio.create_task(tick.desk_loop(shutdown))
+    await asyncio.sleep(0.05)
+    shutdown.set()
+    await asyncio.wait_for(task, timeout=2)
+
+
+# ── runner hooks ────────────────────────────────────────────────────────────
+
+def _runner_job(payload) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=uuid.uuid4(), kind="pm", description="desk=atlas mode=respond", payload=payload,
+        resolved_skill="pm", error_message="boom", project_id=None, task_id=None,
+        parent_job_id=None, status="failed", created_by="desk", origin_channel="system",
+        origin_ref="desk", origin_thread=None, result=None, terminal_reason="api_error",
+        model_served=None, resolved_provider="anthropic", resolved_model="claude-opus-5",
+        num_turns=3, started_at=None, completed_at=None)
+
+
+async def test_desk_job_is_not_escalated(monkeypatch):
+    from src.runner import main as runner_main
+
+    spawned, audits = [], []
+
+    async def no_enqueue(*a, **k):
+        spawned.append((a, k))
+
+    monkeypatch.setattr(runner_main, "enqueue_job", no_enqueue)
+    monkeypatch.setattr(runner_main.audit_log, "append",
+                        lambda job_id, kind, **kw: audits.append((kind, kw)))
+    await runner_main._maybe_escalate(_runner_job(PM_PAYLOAD))
+    assert spawned == []
+    assert audits == [("escalation_skipped", {"reason": "desk job"})]
+
+
+async def test_desk_job_gets_no_telegram_card(monkeypatch):
+    from src.runner import main as runner_main
+
+    job = _runner_job(PM_PAYLOAD)
+    sent = []
+
+    class _DB:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, model, key):
+            return job
+
+    async def record(notice):
+        sent.append(notice)
+
+    monkeypatch.setattr(runner_main, "async_session", _DB())
+    monkeypatch.setattr(runner_main, "enqueue_notice", record)
+    await runner_main._enqueue_job_notice(job.id, "failed")
+    assert sent == []
+    # the same failed job WITHOUT the desk marker still gets its card
+    job.payload = {"project_slug": "atlas"}
+    await runner_main._enqueue_job_notice(job.id, "failed")
+    assert len(sent) == 1 and sent[0].notice_kind == "job_failed"
+
+
+def test_runner_starts_the_desk_loop_and_skips_learning_for_desk_jobs():
+    import inspect
+
+    from src.runner import main as runner_main
+
+    main_src = inspect.getsource(runner_main.main)
+    assert 'asyncio.create_task(desk_loop(_shutdown), name="desk_loop")' in main_src
+    src = inspect.getsource(runner_main)
+    gate = src.index("is_escalation = bool((job.payload or {}).get(\"escalated_from\"))")
+    call = src.index("await maybe_extract_learning(", gate)
+    assert "is_desk_job(job.payload)" in src[gate:call]
