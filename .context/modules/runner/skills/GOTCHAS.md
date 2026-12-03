@@ -11,6 +11,18 @@
 > This file is seeded empty. Claude sessions working in this module should
 > append here when they learn something reusable (see `.context/PROTOCOL.md`).
 
+## 2026-12-03 — Jobs hitting the turn cap show status=completed with no error, silently losing all work
+
+When the Claude SDK exhausts its `max_turns` budget mid-task, the runner catches the resulting exception and writes the job status as `completed` to the database. However, the job's actual work (code changes, commits, file writes) may never have been pushed or even committed — the agent was cut off before its finishing steps. Downstream consumers (audit log, task summaries, the Telegram notification) all see `completed` and assume success. Always check `TASK_COMPLETE` / `TASK_QUESTION` markers in the job's final message text; absence of either in a `completed` record is a strong signal the job was truncated. Future mitigation: treat max-turns exhaustion as a distinct terminal status (e.g. `truncated`) so callers can distinguish it from genuine completion.
+
+_Evidence: job `e9ef22f2`_
+
+## 2026-12-02 — Reconciliation marks job failed but orphans its subprocess, causing concurrent duplicate processes
+
+When the runner restarts while a job's Claude CLI subprocess is still running, startup reconciliation marks the in-flight job row as `failed` in the DB but does NOT send SIGTERM to the underlying process. The orphaned subprocess keeps running, working the same project state as whatever replacement job was enqueued by the event trigger or scheduler. Two concurrent workers then race on git push, the alpha-research dispatch guard, and any other single-writer resource — a genuine double-write collision risk. Detection: after any reconciliation-triggered failure, run `pgrep -af claude` and check argv for the failed job's UUID alongside any healthy running job. Mitigation (pending server-patch): reconciliation should best-effort `kill -TERM` any subprocess whose argv carries the failing job's UUID before flipping the row to `failed`.
+
+_Evidence: job `713a48c6`_
+
 ## 2026-12-02 — Two packages named `adapters` cause silent import clash in project workspaces
 
 If a project workspace contains a top-level `adapters/` directory or Python package alongside the server-level `src/adapters/` package, Python's import resolver will silently pick one over the other depending on `sys.path` ordering. The result is an import that succeeds at the REPL but pulls in the wrong module — no `ImportError`, no traceback, just subtly wrong behavior. This bit a hosted project that added its own `adapters/` layer: server-level code imported into the project context started using the project's empty stub instead of the real implementation. Mitigation: always use fully-qualified paths (`from src.adapters.xxx import yyy`) in server code, and add a `lint_docs` / import-graph check that flags any new project-level directory whose name collides with a top-level name under `src/`.

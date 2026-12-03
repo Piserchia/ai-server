@@ -22,6 +22,48 @@ failures in the wild — it's a living document.
 
 ---
 
+## Symptom: the Desk says "The Desk's tables are not there yet"
+
+**Cause**: the code is deployed but migration 009 (`desk_*` tables) has not
+run on this database. The Desk API answers 503 with that sentence and the
+runner logs `desk ledger missing; the tick is idle until migration 009 runs`
+once. Nothing else is affected — the runner keeps processing jobs.
+
+**Fix**: run the deploy's migrate step (`server-deploy` does it:
+`alembic upgrade head` from the production checkout — never from the dev
+repo, whose `.env` points at the production database but is not the place
+migrations run from). Confirm with `alembic current` → `009`. The tick picks
+the ledger up within a minute; no restart is needed.
+
+## Symptom: a project manager never answers in the Desk chat
+
+Work down this list:
+
+1. **Is the Desk on?** `DESK_ENABLED=0` in `.env` makes every POST answer 409
+   and stops all wakes. The page says so in a banner.
+2. **Is Claude paused?** The strip at the top of the Desk shows "Claude
+   paused until …"; a manager's reply is an ordinary queued job and waits
+   with everything else.
+3. **Did the job fail?** Open the project; failed `pm` jobs are in the
+   activity feed with their error. After three tries the chat itself says
+   "`<name>` did not answer after 3 tries."
+   `SELECT status, error_message, created_at FROM jobs WHERE kind='pm' ORDER BY created_at DESC LIMIT 5;`
+4. **Is there a manager?** `SELECT desk_id, name, status, failed_streak FROM desk_managers;`
+   — a `paused` or missing manager is never woken (messages are kept).
+5. **Is the tick running?** `grep "desk loop started" volumes/logs/runner.log | tail -1`.
+
+Desk jobs are deliberately not escalated and send no Telegram card
+(`.context/modules/desk/CONTEXT.md`), so a failing manager is quiet
+everywhere except the Desk.
+
+## Symptom: `https://chrispiserchia.com/api/…` returns 404 after 2026-12-02
+
+**Cause**: intended. The public hostname forwards only `/api/projects/public`
+(the landing page's one call) since the Project Desk release; every other API
+path is served on the dashboard hostname only. If the public hostname still
+forwards everything, Caddy has not been reloaded since the deploy:
+`cd ~/Library/Application\ Support/ai-server && caddy reload --config ./Caddyfile`.
+
 ## Symptom: atlas workspace clone fails with "Resource deadlock avoided" / "bad sha1 file"
 
 ### Root cause (diagnosed 2026-10-26, jobs `af3c9443`, `fba31c7b`; recurrence 2026-10-26 10:00 job `fba31c7b-bf9f-4163-a9d9-5230d3b48865` — scheduled `atlas-advisors-ingest` tick failed on dup `.git/objects/ce/1f17e9fde…`; by the time self-diagnose ran the dup files were already gone / fsck clean, confirming transient FileProvider interference. Durable prevention still pending — see Recurrence prevention section.)

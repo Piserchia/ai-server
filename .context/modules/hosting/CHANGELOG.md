@@ -1,20 +1,29 @@
 # Changelog: hosting
 
-## 2026-11-20 — sportsbetting (Props) Caddy vhost config added
+## 2026-12-02 — The apex hostname forwards only `/api/projects/public`
 
-**Agent task**: self-diagnose for job 90d0b65c; Caddy config created as part of sportsbetting P2.1 registration.
+**Agent task**: Project Desk phase 1, Task 12 (spec §5.11).
 **Files changed**:
-- `Caddyfile.d/sportsbetting.conf` — new vhost config routing `props.chrispiserchia.com` to `localhost:8795`; matches the sportsbetting project registered at port 8795 in the projects registry.
+- `Caddyfile` — the `http://chrispiserchia.com` block's `handle /api/*` became `handle /api/projects/public`.
 
-**Why**: The sportsbetting project (Props) was registered as a new hosted service (see commit `94671ef`). The Caddy reverse-proxy config was created to serve it under its public domain, mirroring the same pattern as `moneymachine.conf`.
+**Why**: the public landing page (`static/index.html`) calls exactly one API path, and it is the only unauthenticated one. Forwarding all of `/api/*` on the public hostname also exposed the token-protected dashboard API there, and from this release the Project Desk's `/api/desk/*`. Nothing else used it (grep of `static/`, this repo and the four project repos).
 
-**Side effects**: Caddy must reload to pick up the new vhost (`caddy reload` or launchd restart).
-
-**Gotchas discovered**: None.
+**Side effects**: takes effect only after `caddy reload --config ./Caddyfile` on the server — a deploy does not reload Caddy. That reload is a seeded "Needs you" card on the `platform` desk. Until then the old rule stays live (still token-protected). After it, `https://chrispiserchia.com/api/<anything else>` falls through to the static file server and answers 404; the dashboard hostname is unchanged.
 
 ## 2026-11-17 — D6 first half landed: MISSION §M items 9–10; the dev guard's list matches
 
 - `MISSION.md` §M (protected; owner-run commit `090e1e8` with the `Approved-Protected-Path: ap-d6-20261117` trailer — the first use of E9's mechanism) gains item 9 (the two tracked `.claude/settings*.json` files, the settings channel E1 refuses from) and item 10 (`scripts/install-dev-hooks.sh`, the guard and its path list). `PROTECTED_PATTERNS` gained the same three paths in that commit, so `test_the_list_is_missions_list` stays two-way green. From here on, editing either settings file or the guard in the dev repo needs the trailer. Re-arm with `bash scripts/install-dev-hooks.sh install` after pulling.
+
+## 2026-12-03 — sportsbetting Caddy vhost added; server-deploy GOTCHAS updated with two more recurrences
+
+**Agent task**: deploy-director session `a03c1fac` pre-flight reads and runtime learnings from prior deploy sessions.
+**Files changed**:
+- `Caddyfile.d/sportsbetting.conf` — new vhost routing `props.chrispiserchia.com` to `localhost:8795`; matches the `com.assistant.project.sportsbetting` launchd service registered at port 8795 in commit `94671ef`.
+- `skills/server-deploy/GOTCHAS.md` — appended two new recurrence entries: (1) 2026-11-17: `_writeback` follow-up job spawned inside the 20s nohup window and SIGTERM'd, confirming the restart race claims runner-dispatched children too (not just the deploy session itself); fix path is `_verify_writeback` skipping `server-deploy` parents. (2) 2026-11-21: same pattern on job `d0bd2b44`, second occurrence in four days, confirming 100% false-positive rate on every doc-touching server-deploy; both `$DEV` fixes still pending.
+
+**Why**: The sportsbetting project (Props) was registered with port 8795 but had no Caddy vhost, so the domain `props.chrispiserchia.com` was not routed. The GOTCHAS entries document two new data points on the known runner-restart window race, narrowing the fix specification.
+**Side effects**: Caddy picks up `sportsbetting.conf` on next `caddy reload`. The GOTCHAS entries are informational; the two `$DEV` code fixes they describe remain outstanding.
+**Gotchas discovered**: See `skills/server-deploy/GOTCHAS.md` — the restart window now reliably claims `_writeback` children on doc-touching deploys; false-positive rate confirmed at 100%.
 
 ## 2026-10-29 — moneymachine Caddy vhost config added; AGENTS.md bootstrapped; skill GOTCHAS files created
 
