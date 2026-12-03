@@ -49,6 +49,8 @@ MAX_BODY = 8000
 MAX_LIST = 20
 MAX_LIST_ITEM = 500
 
+SHA_PREFIX = re.compile(r"[0-9a-f]{7,40}")    # what may name one commit
+
 QUEUE_BUSY_DEPTH = 8        # spec §5.4 step 5: no system wake at queue depth ≥ 8
 
 _LIST_FIELDS = ("acceptance", "plan", "steps")

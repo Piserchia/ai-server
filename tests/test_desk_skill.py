@@ -76,3 +76,11 @@ def test_charter_claims_pm_once_and_lint_is_clean():
 def test_skills_registry_lists_pm():
     registry = (REPO / ".context/SKILLS_REGISTRY.md").read_text()
     assert "| `pm` |" in registry
+
+
+def test_the_skill_tells_the_manager_to_date_a_delivery():
+    body = (REPO / "skills" / "pm" / "SKILL.md").read_text()
+    intake = body.split("## Mode: intake")[1].split("## Mode: respond")[0]
+    assert "delivered_at" in intake and "never today unless it shipped today" in intake
+    standup = body.split("## Mode: standup")[1].split("## Final message")[0]
+    assert "delivered_at" in standup

@@ -515,6 +515,42 @@ def _evidence(value: Any) -> dict[str, Any] | None:
     return out or None
 
 
+async def _delivered_at(ctx: ToolContext, args: dict[str, Any], item: Any,
+                        evidence: dict[str, Any] | None) -> datetime:
+    """When the thing shipped. In order: the date the manager states; the
+    newest date among the collected commits it names (`dedupe_key` and
+    `evidence.commits` together); now, but only for an OPEN REQUEST being
+    delivered in this session. Anything else is refused — a default of "now"
+    stamped a month of history as shipped today (2026-12-03), and an
+    `item_id` that names a workstream or a closed card must not bring that
+    back."""
+    now = datetime.now(timezone.utc)
+    if args.get("delivered_at"):
+        try:
+            stated = datetime.fromisoformat(str(args["delivered_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            raise ToolRefused("delivered_at is not a date: use ISO 8601, e.g. "
+                              "2026-12-01T10:00:00Z") from None
+        if stated.tzinfo is None:
+            stated = stated.replace(tzinfo=timezone.utc)
+        return min(stated, now)
+    named = [str(args.get("dedupe_key") or "")] + list((evidence or {}).get("commits") or [])
+    dates = [d for d in [await store.commit_date(ctx.desk_id, sha)
+                         for sha in named[:1 + rules.MAX_LIST]]
+             if d is not None]
+    if dates:
+        newest = max(dates)
+        if newest.tzinfo is None:
+            newest = newest.replace(tzinfo=timezone.utc)
+        return min(newest, now)
+    if item is not None and item.kind == "request" and rules.is_open(item.status):
+        return now
+    raise ToolRefused(
+        "say when it shipped: pass delivered_at (ISO 8601 — the date of its head commit, "
+        "or of the CHANGELOG entry that records it). Without it the Desk would show this "
+        "as shipped today.")
+
+
 async def record_delivery(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     fields: dict[str, Any] = {
@@ -527,20 +563,11 @@ async def record_delivery(ctx: ToolContext, args: dict[str, Any]) -> dict[str, A
     if errors:
         raise ToolRefused("; ".join(errors))
     item = await _own_item(ctx, args["item_id"]) if args.get("item_id") else None
-    now = datetime.now(timezone.utc)
-    delivered_at = now
-    if args.get("delivered_at"):
-        try:
-            delivered_at = datetime.fromisoformat(str(args["delivered_at"]).replace("Z", "+00:00"))
-        except ValueError:
-            raise ToolRefused("delivered_at is not a date: use ISO 8601, e.g. "
-                              "2026-12-01T10:00:00Z") from None
-        if delivered_at.tzinfo is None:
-            delivered_at = delivered_at.replace(tzinfo=timezone.utc)
-        delivered_at = min(delivered_at, now)
+    evidence = _evidence(args.get("evidence"))
+    delivered_at = await _delivered_at(ctx, args, item, evidence)
     fields.update(
         item_id=item.id if item else None,
-        evidence=_evidence(args.get("evidence")),
+        evidence=evidence,
         lanes=[str(v)[:16] for v in args["lanes"][:4]] if isinstance(args.get("lanes"), list)
         else None,
         live=args.get("live") if isinstance(args.get("live"), bool) else None,
@@ -659,7 +686,13 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         _schema({"what": _STR, "why": _STR, "why_source": _STR,
                  "source": {"type": "string", "enum": list(rules.DELIVERY_SOURCES)},
                  "item_id": {"type": "string", "description": "the request this delivers"},
-                 "delivered_at": {"type": "string", "description": "ISO 8601; default now"},
+                 "delivered_at": {"type": "string",
+                                  "description": "ISO 8601: when it SHIPPED (its head "
+                                                 "commit's date), never today for history. "
+                                                 "May be left out only when dedupe_key is a "
+                                                 "commit the Desk has collected, or when "
+                                                 "item_id is the open request this "
+                                                 "delivers"},
                  "dedupe_key": {"type": "string",
                                 "description": "the head commit sha, so re-reading history "
                                                "does not record it twice"},

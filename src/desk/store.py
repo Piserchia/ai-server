@@ -462,6 +462,21 @@ async def list_commits(desk_id: str, *, since: datetime | None = None,
 
 
 @_ledger
+async def commit_date(desk_id: str, sha: str) -> datetime | None:
+    """When this desk's collected commit `sha` was made; `sha` may be a prefix
+    of seven or more hex characters (the newest match wins). None when the
+    ledger has no such commit or `sha` is not one."""
+    sha = (sha or "").strip().lower()
+    if not rules.SHA_PREFIX.fullmatch(sha):
+        return None
+    async with async_session() as s:
+        return (await s.execute(
+            select(func.max(DeskCommit.committed_at))
+            .where(DeskCommit.desk_id == desk_id, DeskCommit.sha.startswith(sha, autoescape=True))
+        )).scalar()
+
+
+@_ledger
 async def last_commit_at(desk_id: str) -> datetime | None:
     async with async_session() as s:
         return (await s.execute(

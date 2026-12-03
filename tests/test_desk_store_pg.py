@@ -327,3 +327,19 @@ async def test_alerted_item_ids(pg_ledger):
     assert await store.alerted_item_ids([a, b, c]) == {a, b}
     assert await store.alerted_item_ids([c]) == set()
     assert await store.alerted_item_ids([]) == set()
+
+
+async def test_commit_date(pg_ledger):
+    when = datetime(2026, 11, 20, 15, 0, tzinfo=timezone.utc)
+    later = when + timedelta(days=2)
+    row = {"author": "a", "subject": "s", "body": None, "job_id": None}
+    await store.add_commits([
+        {"desk_id": "atlas", "repo": "atlas", "sha": "abc1234" + "0" * 33, "committed_at": when, **row},
+        {"desk_id": "atlas", "repo": "atlas-web", "sha": "abc1234" + "9" * 33, "committed_at": later, **row},
+        {"desk_id": "pickem", "repo": "pickem", "sha": "fff0000" + "0" * 33, "committed_at": when, **row},
+    ])
+    assert await store.commit_date("atlas", "abc1234" + "0" * 33) == when
+    assert await store.commit_date("atlas", "ABC1234") == later       # a prefix: the newest match
+    assert await store.commit_date("atlas", "fff0000") is None        # another desk's commit
+    assert await store.commit_date("atlas", "abc12") is None          # too short to mean one commit
+    assert await store.commit_date("atlas", "abc1234%") is None       # not a sha

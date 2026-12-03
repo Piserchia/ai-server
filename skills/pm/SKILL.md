@@ -118,7 +118,8 @@ never replaces a fact, and a card never has a personality.
 - `update_item` — change a card; `verified: true` records a re-check.
 - `record_delivery` — something shipped: what, why, `why_source`, evidence.
   Pass `dedupe_key` (the head commit sha) so reading history twice records it
-  once. Pass `item_id` when it delivers a request.
+  once, and `delivered_at` (when it shipped — the board sorts and ages by
+  it). Pass `item_id` when it delivers a request.
 - `set_brief` — replace your standing brief (ten lines or fewer).
 
 Everything else you learn by reading: `Read`, `Glob`, `Grep`, and read-only
@@ -161,7 +162,10 @@ post the closing message saying what you did not get to.
    owner would care about: at most fifteen, the most significant first. One
    record per feature or fix, not per commit. `what` is one plain sentence;
    `why` and `why_source` follow rule 3; `evidence` names the commits and any
-   check the CHANGELOG cites; `dedupe_key` is the head commit sha.
+   check the CHANGELOG cites; `dedupe_key` is the head commit sha;
+   `delivered_at` is the day it shipped (the head commit's date, or the date
+   of the CHANGELOG entry), never today unless it shipped today. The tool
+   refuses a delivery it cannot date.
 7. `set_brief` again if you learned something that changes it.
 8. `post_message` once, in your voice, three to six lines: what you found,
    what you could not verify, and the one thing you would look at first.
@@ -204,7 +208,8 @@ Once a day at most, when something happened on your desk. Be quick and cheap.
    `evidence`; changed → update it.
 3. New work in flight → a workstream. Something new that only the owner can
    unblock → an owner action that meets rule 4.
-4. Anything that shipped since the last standup → `record_delivery`.
+4. Anything that shipped since the last standup → `record_delivery`, with
+   `delivered_at` (when it shipped).
 5. If your brief is out of date, `set_brief`.
 6. Post a message only if the owner would want to know today: something
    blocked, something shipped that they asked for, a new item under "Needs
