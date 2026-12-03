@@ -1,0 +1,69 @@
+"""The `pm` skill's contract: read-only, workspace-isolated, desk tools only."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from src.registry import skills as skills_registry
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def pm():
+    cfg = skills_registry.load("pm", REPO / "skills")
+    assert cfg is not None, "skills/pm/SKILL.md is missing"
+    return cfg
+
+
+def test_pm_frontmatter_contract(pm):
+    assert pm.privilege_class == "read-only"
+    assert pm.isolation == "workspace"
+    assert pm.role == "manager" and pm.division == "project-office"
+    assert pm.permission_mode == "acceptEdits"
+    assert pm.model == "claude-opus-5" and pm.effort == "high"
+    assert pm.required_tools == ["Read", "Glob", "Grep", "Bash"]
+    assert pm.max_turns == 60
+    assert not pm.subagents and not pm.escalation
+
+
+def test_pm_has_the_desk_tools_and_no_dispatch(pm):
+    assert "needs-desk-mcp" in pm.tags
+    assert "needs-dispatch-mcp" not in pm.tags and "needs-projects-mcp" not in pm.tags
+    assert "enqueue_job" not in pm.body
+
+
+def test_pm_body_covers_every_mode_and_the_hard_rules(pm):
+    body = pm.body
+    for heading in ("## Mode: intake", "## Mode: respond", "## Mode: standup", "## Gotchas"):
+        assert heading in body, heading
+    for phrase in ("desk_brief", "not recorded", "source_ref", "reply_to", "from_message",
+                   "INV-22", "list-equivalent"):
+        assert phrase in body, phrase
+    # every tool the server offers is explained
+    from src.desk.tools import TOOL_SPECS
+    for spec in TOOL_SPECS:
+        assert f"`{spec.name}`" in body, spec.name
+
+
+def test_pm_modes_match_the_rules_vocabulary(pm):
+    from src.desk import rules
+    for mode in rules.PM_MODES:
+        assert f"## Mode: {mode}" in pm.body
+
+
+def test_charter_claims_pm_once_and_lint_is_clean():
+    charter = (REPO / ".context/org/divisions/project-office/CHARTER.md").read_text()
+    assert "| `pm` | manager | read-only |" in charter
+    import sys
+    sys.path.insert(0, str(REPO))
+    from scripts import lint_docs
+    results = lint_docs.run_all()
+    assert {k: v for k, v in results.items() if v} == {}
+
+
+def test_skills_registry_lists_pm():
+    registry = (REPO / ".context/SKILLS_REGISTRY.md").read_text()
+    assert "| `pm` |" in registry

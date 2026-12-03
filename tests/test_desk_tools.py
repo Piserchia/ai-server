@@ -103,6 +103,15 @@ async def test_brief_shape(ledger):
     assert brief["budget"] == {"week_overhead_usd": 0.0, "limit_usd": 40.0}
 
 
+async def test_brief_names_where_each_repo_is(ledger, monkeypatch, tmp_path):
+    monkeypatch.setattr(tools, "pick_repo_path", lambda repo: tmp_path / repo.name)
+    brief = await tools.desk_brief(_ctx(ledger), {})
+    assert brief["desk"]["repos"] == [{"name": "atlas", "path": str(tmp_path / "atlas")}]
+    monkeypatch.setattr(tools, "pick_repo_path", lambda repo: None)
+    brief = await tools.desk_brief(_ctx(ledger), {})
+    assert brief["desk"]["repos"] == [{"name": "atlas", "path": None}]
+
+
 async def test_brief_stays_small_and_says_what_it_left_out(ledger):
     for n in range(300):
         await ledger.create_item("atlas", "workstream",

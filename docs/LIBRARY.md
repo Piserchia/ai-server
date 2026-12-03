@@ -73,10 +73,11 @@ Use `python scripts/lib.py status <id>` to check whether a document is current, 
 | `report-2026-07-10-evaluation` | historical | 2026-07-10 | Runtime audit of the whole repo and the live Mac Mini: loop defects (the review sub-agent never fired, stranded queued jobs, dead backups), a cleanup batch and the subagent-suite plan, with a T1-T17 status table … | `docs/EVALUATION_2026-07-10.md` |
 | `report-2026-04-18-evaluation` | historical | 2026-04-18 | Full evaluation of the repo at commit a399cc7: goals and how they are pursued, a model of ideal Claude context injection, the gap against it, and fifteen ROI-ordered recommendations with a live implementation-status … | `docs/EVALUATION_2026-04-18.md` |
 
-## Charters (6)
+## Charters (7)
 
 | id | status | date | summary | path |
 |---|---|---|---|---|
+| `charter-project-office` | living | 2026-12-02 | Project Office division: one project-manager agent (`pm`) per desk of the owner's Project Desk. Each keeps its desk's board true from primary sources, answers the owner in the Desk chat and records requests. Read-only … | `.context/org/divisions/project-office/CHARTER.md` |
 | `charter-moneymachine` | living | 2026-10-21 | MoneyMachine division (manager mm-ceo): run the MoneyMachine Company, four domain buckets with one shared officer hierarchy expressed as nine mm-* skills parameterised by bucket, reports only with no order path … | `.context/org/divisions/moneymachine/CHARTER.md` |
 | `charter-platform-ops` | living | 2026-07-28 | Platform Ops division (manager ops-manager): the server stays healthy, deploys are safe, and failures are detected and recovered fast; owns server code changes, the deploy pipeline, DR and incident response. | `.context/org/divisions/platform-ops/CHARTER.md` |
 | `charter-knowledge` | living | 2026-07-28 | Knowledge division (manager knowledge-manager): produce research, ideas and content that compound over time (MISSION objectives B/E and section L) and keep the content stores useful, deduplicated and backed up. | `.context/org/divisions/knowledge/CHARTER.md` |

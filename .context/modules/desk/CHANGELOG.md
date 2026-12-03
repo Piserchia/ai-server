@@ -2,6 +2,20 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The `pm` skill and the Project Office charter
+
+**Agent task**: Project Desk phase 1, Task 8.
+**Files changed**:
+- `skills/pm/SKILL.md` — NEW. One skill for every desk: `desk=<id> mode=<intake|respond|standup>`. Opus 5 / high, `acceptEdits`, `isolation: workspace`, `privilege_class: read-only`, tag `needs-desk-mcp`, no dispatch, no subagents, no escalation.
+- `.context/org/divisions/project-office/CHARTER.md` — NEW division claiming `pm`.
+- `.context/SKILLS_REGISTRY.md` — row for `pm`.
+- `src/desk/tools.py` — `desk_brief` now lists each repo with the path the collector would read (`pick_repo_path`), so a PM whose desk covers several projects knows where they are.
+- `tests/test_desk_skill.py`, `tests/test_desk_tools.py`.
+
+**Why**: identity (name, voice, desk) comes from the ledger through `desk_brief`, so eight managers are one skill and a successor is a row, not a file.
+
+**Side effects**: `.context/org/ORG.md` does not list the new division — that file is owner-only; the two-line change is a seeded "Needs you" card on the `platform` desk (spec §7 S3).
+
 ## 2026-12-02 — The PM's tools
 
 **Agent task**: Project Desk phase 1, Task 7.

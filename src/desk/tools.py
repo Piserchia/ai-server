@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 from src import audit_log
 from src.config import settings
 from src.desk import rules, store
+from src.desk.collector import pick_repo_path
 from src.desk.config import DEFAULT_DESK, DeskConfigError, DeskSpec, desk_for_job, load_desks
 from src.desk.store import LedgerUnavailable
 
@@ -126,6 +127,10 @@ def _job_uuid(ctx: ToolContext) -> uuid.UUID | None:
 # ── Shaping ─────────────────────────────────────────────────────────────────
 
 
+def _path_or_none(path: Any) -> str | None:
+    return str(path) if path is not None else None
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
@@ -204,7 +209,9 @@ async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         "today": now.date().isoformat(),
         "desk": {
             "id": desk.id, "projects": list(desk.projects), "primary": desk.primary,
-            "sources": list(desk.sources), "repos": [r.name for r in desk.repos],
+            "sources": list(desk.sources),
+            "repos": [{"name": r.name, "path": _path_or_none(pick_repo_path(r))}
+                      for r in desk.repos],
             "last_intake": _iso(manager.last_intake_at) if manager else None,
             "last_standup": _iso(manager.last_standup_at) if manager else None,
         },
