@@ -44,7 +44,7 @@ OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "steps": ["do it"],
 # ── job shape ───────────────────────────────────────────────────────────────
 
 def test_pm_job_description_and_payload():
-    atlas, platform = DESKS["atlas"], DESKS["platform"]
+    atlas = DESKS["atlas"]
     assert actions.pm_job_description(atlas, "respond") == "desk=atlas mode=respond"
     long = actions.pm_job_description(atlas, "respond", "x" * 900)
     assert long.startswith("desk=atlas mode=respond — ") and len(long) <= 26 + 300

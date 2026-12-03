@@ -1,0 +1,398 @@
+"""The project manager's tools: what a PM session may read and write."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.desk import tools
+from src.desk.config import load_desks
+from src.desk.tools import ToolContext, ToolRefused
+from tests.desk_fakes import FakeStore
+
+REPO = Path(__file__).resolve().parent.parent
+DESKS = load_desks(REPO / "desk.yml")
+OWNER_ACTION = {"kind": "owner_action", "title": "Rotate the keys", "why": "they leaked",
+                "steps": ["Open the vendor console", "Rotate"], "effort": "5 min",
+                "source_ref": ".context/CONTEXT.md:40"}
+
+
+@pytest.fixture
+async def ledger(monkeypatch):
+    fake = FakeStore()
+    monkeypatch.setattr(tools, "store", fake)
+    monkeypatch.setattr(tools, "load_desks", lambda: DESKS)
+    monkeypatch.setattr(tools.audit_log, "append", lambda *a, **k: None)
+    fake.ledger = await fake.hire_manager("atlas", "Ledger", "Dry. Numbers first.")
+    fake.gus = await fake.hire_manager("pickem", "Gus", "Brief.")
+    return fake
+
+
+def _ctx(fake, desk_id="atlas", role="pm", mode="respond") -> ToolContext:
+    manager = fake.ledger if desk_id == "atlas" else fake.gus
+    return ToolContext(desk_id=desk_id, role=role, mode=mode, job_id=str(uuid.uuid4()),
+                       manager_id=str(manager.id), manager_name=manager.name)
+
+
+def _job(payload) -> SimpleNamespace:
+    return SimpleNamespace(id=uuid.uuid4(), payload=payload)
+
+
+# ── context ─────────────────────────────────────────────────────────────────
+
+def test_context_from_job():
+    job = _job({"project_slug": "atlas",
+                "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    ctx = tools.context_from_job(job)
+    assert (ctx.desk_id, ctx.role, ctx.mode, ctx.job_id) == ("atlas", "pm", "standup", str(job.id))
+    assert ctx.manager_id is None
+    for bad in (None, {}, {"desk": "atlas"}, {"desk": {"role": "pm"}},
+                {"desk": {"desk_id": "atlas"}}, {"desk": {"role": "pm", "desk_id": 7}}):
+        assert tools.context_from_job(_job(bad)) is None
+
+
+async def test_call_refuses_a_job_that_is_not_a_desk_job(ledger):
+    out = await tools.call("desk_brief", _job({"project_slug": "atlas"}), {})
+    assert out["is_error"] is True
+    assert "not a Desk job" in out["content"][0]["text"]
+
+
+async def test_call_binds_the_desk_of_the_job_not_of_the_arguments(ledger):
+    other = await ledger.create_item("pickem", "request", {"title": "Standings"},
+                                     created_by="owner")
+    job = _job({"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    out = await tools.call("desk_item", job, {"id": str(other.id), "desk_id": "pickem"})
+    assert out["is_error"] is True and "another desk" in out["content"][0]["text"]
+
+
+async def test_only_a_pm_role_may_use_the_tools(ledger):
+    with pytest.raises(ToolRefused, match="project managers"):
+        await tools.desk_brief(_ctx(ledger, role="worker"), {})
+
+
+# ── desk_brief ──────────────────────────────────────────────────────────────
+
+async def test_brief_shape(ledger):
+    await ledger.add_message("atlas", "owner", "why did the build fail?")
+    await ledger.add_message("pickem", "owner", "standings?")
+    await ledger.create_item("atlas", "request", {"title": "Add a chart"}, created_by="owner")
+    await ledger.create_item("atlas", "workstream",
+                             {"title": "Trader loop", "status": "blocked",
+                              "blocked_on": "quota"}, created_by="pm")
+    await ledger.create_item("atlas", "owner_action",
+                             {k: v for k, v in OWNER_ACTION.items() if k != "kind"},
+                             created_by="pm")
+    brief = await tools.desk_brief(_ctx(ledger, mode="standup"), {})
+    assert set(brief) == {"you", "today", "desk", "brief", "unanswered", "needs_you",
+                          "working", "blocked", "recent_deliveries", "lessons",
+                          "orders_enabled", "budget"}
+    assert brief["you"] == {"name": "Ledger", "voice": "Dry. Numbers first.", "generation": 1,
+                            "desk": "Atlas", "mode": "standup"}
+    assert brief["desk"]["projects"] == ["atlas"] and brief["desk"]["primary"] == "atlas"
+    assert "CHANGELOG.md" in brief["desk"]["sources"]
+    assert [m["body"] for m in brief["unanswered"]] == ["why did the build fail?"]
+    assert [c["title"] for c in brief["working"]] == ["Add a chart"]
+    assert [c["title"] for c in brief["blocked"]] == ["Trader loop"]
+    assert [c["title"] for c in brief["needs_you"]] == ["Rotate the keys"]
+    assert brief["lessons"] == [] and brief["orders_enabled"] is False
+    assert brief["budget"] == {"week_overhead_usd": 0.0, "limit_usd": 40.0}
+
+
+async def test_brief_stays_small_and_says_what_it_left_out(ledger):
+    for n in range(300):
+        await ledger.create_item("atlas", "workstream",
+                                 {"title": f"Workstream {n} " + "x" * 150}, created_by="pm")
+    text = tools.render(await tools.desk_brief(_ctx(ledger), {}))
+    assert len(text) <= 24_000
+    data = json.loads(text)
+    assert len(data["working"]) < 300
+    assert data["working_omitted"] == 300 - len(data["working"])
+
+
+def test_render_passes_small_results_through():
+    assert json.loads(tools.render({"a": 1, "when": datetime(2026, 12, 2, tzinfo=timezone.utc)}))[
+        "when"] == "2026-12-02T00:00:00+00:00"
+
+
+# ── reads ───────────────────────────────────────────────────────────────────
+
+async def test_tools_refuse_cross_desk_item(ledger):
+    other = await ledger.create_item("pickem", "request", {"title": "Standings"},
+                                     created_by="owner")
+    ctx = _ctx(ledger)
+    for fn, args in ((tools.desk_item, {"id": str(other.id)}),
+                     (tools.update_item, {"id": str(other.id), "title": "mine now"}),
+                     (tools.record_delivery, {"what": "w", "why": "y", "why_source": "z",
+                                              "source": "session", "item_id": str(other.id)})):
+        with pytest.raises(ToolRefused, match="another desk"):
+            await fn(ctx, args)
+    assert other.title == "Standings" and ledger.deliveries == []
+    with pytest.raises(ToolRefused, match="not a valid id"):
+        await tools.desk_item(ctx, {"id": "12345"})
+    with pytest.raises(ToolRefused, match="no card with that id"):
+        await tools.desk_item(ctx, {"id": str(uuid.uuid4())})
+
+
+async def test_desk_commits_and_jobs_are_scoped_and_bounded(ledger):
+    now = datetime.now(timezone.utc)
+    await ledger.add_commits([
+        dict(desk_id="atlas", repo="atlas", sha="a" * 40, author="A", subject="one",
+             body="b" * 5000, committed_at=now - timedelta(days=1), job_id=None, order_id=None),
+        dict(desk_id="pickem", repo="pickem", sha="b" * 40, author="A", subject="other",
+             body=None, committed_at=now, job_id=None, order_id=None)])
+    commits = await tools.desk_commits(_ctx(ledger), {"since_days": 999, "limit": 999})
+    assert [c["subject"] for c in commits["commits"]] == ["one"]
+    assert len(commits["commits"][0]["body"]) <= 600 and commits["since_days"] == 45
+    ledger.add_job(kind="atlas-build", payload={"project_slug": "atlas"}, status="failed",
+                   error_message="boom")
+    ledger.add_job(kind="pickem-sync", payload=None)
+    ledger.add_job(kind="server-upkeep", payload=None)
+    jobs = await tools.desk_jobs(_ctx(ledger), {})
+    assert [j["kind"] for j in jobs["jobs"]] == ["atlas-build"]
+    assert jobs["jobs"][0]["error"] == "boom"
+
+
+# ── writes ──────────────────────────────────────────────────────────────────
+
+async def test_tools_clip_and_validate(ledger):
+    ctx = _ctx(ledger)
+    made = await tools.upsert_item(ctx, {"kind": "workstream", "title": "T" * 201,
+                                         "plan": ["s" * 900]})
+    item = ledger.items[-1]
+    assert made["created"] is True and len(item.title) == 200 and item.title.endswith("…")
+    assert len(item.plan[0]) == 500 and item.source == "pm"
+    assert item.created_by == "pm:Ledger"
+    with pytest.raises(ToolRefused, match="an owner action must say why it matters"):
+        await tools.upsert_item(ctx, {"kind": "owner_action", "title": "Rotate keys"})
+    with pytest.raises(ToolRefused, match="status `shipping` is not allowed"):
+        await tools.upsert_item(ctx, {"kind": "workstream", "title": "x", "status": "shipping"})
+    with pytest.raises(ToolRefused, match="later phase"):
+        await tools.upsert_item(ctx, {"kind": "proposal", "title": "x"})
+    assert len(ledger.items) == 1
+
+
+async def test_upsert_owner_action_is_idempotent_on_source(ledger):
+    ctx = _ctx(ledger)
+    first = await tools.upsert_item(ctx, dict(OWNER_ACTION))
+    again = await tools.upsert_item(ctx, {**OWNER_ACTION, "title": "Rotate the API keys"})
+    assert first["created"] is True and again["created"] is False
+    assert first["id"] == again["id"] and len(ledger.items) == 1
+    assert ledger.items[0].title == "Rotate the API keys"
+
+
+async def test_request_from_message_copies_owner_words(ledger):
+    ctx = _ctx(ledger)
+    message = await ledger.add_message("atlas", "owner", "Please add a drawdown chart to /firm")
+    made = await tools.upsert_item(ctx, {
+        "kind": "request", "title": "Drawdown chart on /firm", "from_message": str(message.id),
+        "acceptance": ["/firm shows a drawdown chart"], "plan": ["build", "deploy"],
+        "status": "planned", "body": "the PM's paraphrase must not replace the owner's words"})
+    item = ledger.items[-1]
+    assert item.body == "Please add a drawdown chart to /firm"
+    assert item.source == "owner" and item.status == "planned"
+    assert item.source_ref == f"message:{message.id}"
+    # recording the same message twice updates the one request
+    again = await tools.upsert_item(ctx, {"kind": "request", "title": "Drawdown chart",
+                                          "from_message": str(message.id)})
+    assert again["id"] == made["id"] and len(ledger.items) == 1
+
+
+async def test_pm_cannot_claim_owner_source(ledger):
+    ctx = _ctx(ledger)
+    with pytest.raises(ToolRefused, match="from_message"):
+        await tools.upsert_item(ctx, {"kind": "request", "title": "My own idea"})
+    pm_message = await ledger.add_message("atlas", "pm", "I think we should…")
+    with pytest.raises(ToolRefused, match="not a message from the owner"):
+        await tools.upsert_item(ctx, {"kind": "request", "title": "x",
+                                      "from_message": str(pm_message.id)})
+    other = await ledger.add_message("pickem", "owner", "standings?")
+    with pytest.raises(ToolRefused, match="another desk"):
+        await tools.upsert_item(ctx, {"kind": "request", "title": "x",
+                                      "from_message": str(other.id)})
+    made = await tools.upsert_item(ctx, {"kind": "workstream", "title": "w", "source": "owner",
+                                         "answer": "yes", "check_note": "Delivered"})
+    item = ledger.items[-1]
+    assert made["created"] and item.source == "pm" and item.answer is None
+    assert item.check_note is None
+
+
+async def test_update_item_rules(ledger):
+    ctx = _ctx(ledger)
+    item = await ledger.create_item("atlas", "workstream", {"title": "Trader loop"},
+                                    created_by="pm")
+    before = item.as_of
+    with pytest.raises(ToolRefused, match="blocked on"):
+        await tools.update_item(ctx, {"id": str(item.id), "status": "blocked"})
+    out = await tools.update_item(ctx, {"id": str(item.id), "status": "blocked",
+                                        "blocked_on": "quota", "blocked_reason": "paused",
+                                        "verified": True, "snoozed_until": "2030-01-01",
+                                        "answer": "x"})
+    assert out["status"] == "blocked" and item.blocked_on == "quota"
+    assert item.as_of > before and item.snoozed_until is None and item.answer is None
+    with pytest.raises(ToolRefused, match="not allowed for a workstream"):
+        await tools.update_item(ctx, {"id": str(item.id), "status": "delivered"})
+    with pytest.raises(ToolRefused, match="nothing to change"):
+        await tools.update_item(ctx, {"id": str(item.id)})
+
+
+async def test_closing_an_owner_action_needs_evidence(ledger):
+    ctx = _ctx(ledger)
+    card = await ledger.create_item(
+        "atlas", "owner_action", {k: v for k, v in OWNER_ACTION.items() if k != "kind"},
+        created_by="pm")
+    with pytest.raises(ToolRefused, match="evidence"):
+        await tools.update_item(ctx, {"id": str(card.id), "status": "done"})
+    await tools.update_item(ctx, {"id": str(card.id), "status": "done",
+                                  "evidence": "keys rotated in commit abc1234"})
+    assert card.status == "done"
+    event = ledger.events[-1]
+    assert event.event == "update_item" and event.actor == "pm:Ledger"
+    assert event.data["evidence"] == "keys rotated in commit abc1234"
+
+
+async def test_post_message_marks_only_own_desk_answered(ledger):
+    ctx = _ctx(ledger)
+    mine = await ledger.add_message("atlas", "owner", "why?")
+    theirs = await ledger.add_message("pickem", "owner", "standings?")
+    with pytest.raises(ToolRefused, match="another desk"):
+        await tools.post_message(ctx, {"body": "because", "reply_to": [str(mine.id),
+                                                                       str(theirs.id)]})
+    assert mine.answered_at is None and len(ledger.messages) == 2
+    out = await tools.post_message(ctx, {"body": "Because the gate failed.",
+                                         "reply_to": [str(mine.id)]})
+    assert out["answered"] == 1 and mine.answered_at is not None
+    assert theirs.answered_at is None
+    posted = ledger.messages[-1]
+    assert posted.author == "pm" and posted.manager_id == ledger.ledger.id
+    assert str(posted.job_id) == ctx.job_id
+    with pytest.raises(ToolRefused, match="empty"):
+        await tools.post_message(ctx, {"body": "   "})
+
+
+async def test_record_delivery_requires_why_source(ledger):
+    ctx = _ctx(ledger)
+    with pytest.raises(ToolRefused, match="why_source is required"):
+        await tools.record_delivery(ctx, {"what": "Chart", "why": "asked", "source": "session"})
+    out = await tools.record_delivery(ctx, {
+        "what": "Chart", "why": "not recorded", "why_source": "not recorded",
+        "source": "session", "dedupe_key": "a" * 40, "delivered_at": "2026-12-01T10:00:00Z",
+        "evidence": {"commits": ["a" * 40], "checks": ["pytest green"], "url": "https://x/y",
+                     "junk": {"nested": True}}})
+    delivery = ledger.deliveries[-1]
+    assert out["created"] is True
+    assert delivery.delivered_at == datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    assert delivery.evidence == {"commits": ["a" * 40], "checks": ["pytest green"],
+                                 "url": "https://x/y"}
+    again = await tools.record_delivery(ctx, {
+        "what": "Chart again", "why": "x", "why_source": "y", "source": "session",
+        "dedupe_key": "a" * 40})
+    assert again["created"] is False and len(ledger.deliveries) == 1
+    with pytest.raises(ToolRefused, match="not a date"):
+        await tools.record_delivery(ctx, {"what": "w", "why": "y", "why_source": "z",
+                                          "source": "loop", "delivered_at": "last tuesday"})
+
+
+async def test_record_delivery_marks_request_delivered(ledger):
+    ctx = _ctx(ledger)
+    request = await ledger.create_item("atlas", "request", {"title": "Add a chart"},
+                                       created_by="owner")
+    await tools.record_delivery(ctx, {"what": "Chart added", "why": "the owner asked",
+                                      "why_source": "owner message", "source": "request",
+                                      "item_id": str(request.id)})
+    assert request.status == "delivered"
+    assert ledger.deliveries[-1].item_id == request.id
+
+
+async def test_set_brief(ledger):
+    ctx = _ctx(ledger)
+    await tools.set_brief(ctx, {"brief": "B" * 9000})
+    assert len(ledger.ledger.brief) == 4000
+    with pytest.raises(ToolRefused, match="empty"):
+        await tools.set_brief(ctx, {"brief": ""})
+
+
+async def test_every_write_is_logged_with_the_pm_as_actor(ledger):
+    ctx = _ctx(ledger)
+    await tools.upsert_item(ctx, {"kind": "workstream", "title": "w"})
+    await tools.set_brief(ctx, {"brief": "b"})
+    await tools.post_message(ctx, {"body": "hello"})
+    assert [(e.event, e.actor) for e in ledger.events] == [
+        ("upsert_item", "pm:Ledger"), ("set_brief", "pm:Ledger"), ("post_message", "pm:Ledger")]
+    assert all(str(e.job_id) == ctx.job_id for e in ledger.events)
+
+
+# ── the SDK-facing wrapper ──────────────────────────────────────────────────
+
+async def test_ledger_unavailable_is_an_error_result(ledger):
+    ledger.down = True
+    job = _job({"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    out = await tools.call("desk_brief", job, {})
+    assert out["is_error"] is True and "migration 009" in out["content"][0]["text"]
+
+
+async def test_call_returns_text_content_and_audits(ledger, monkeypatch):
+    seen = []
+    monkeypatch.setattr(tools.audit_log, "append", lambda job_id, kind, **kw: seen.append(
+        (job_id, kind, kw)))
+    job = _job({"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    ok = await tools.call("set_brief", job, {"brief": "Atlas in one line."})
+    assert "is_error" not in ok and ok["content"][0]["type"] == "text"
+    bad = await tools.call("set_brief", job, {"brief": ""})
+    assert bad["is_error"] is True
+    assert [(k, kw["tool"], kw["ok"]) for _, k, kw in seen] == [
+        ("desk_tool", "set_brief", True), ("desk_tool", "set_brief", False)]
+    assert seen[0][0] == str(job.id)
+
+
+async def test_call_contains_an_unexpected_error(ledger, monkeypatch):
+    async def boom(*a, **k):
+        raise RuntimeError("db exploded: password=hunter2")
+
+    monkeypatch.setattr(ledger, "list_items", boom)
+    job = _job({"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    out = await tools.call("desk_brief", job, {})
+    assert out["is_error"] is True
+    assert "hunter2" not in out["content"][0]["text"]
+
+
+def test_tool_specs_are_well_formed():
+    names = [s.name for s in tools.TOOL_SPECS]
+    assert names == ["desk_brief", "desk_item", "desk_commits", "desk_jobs", "post_message",
+                     "upsert_item", "update_item", "record_delivery", "set_brief"]
+    for spec in tools.TOOL_SPECS:
+        assert spec.schema["type"] == "object" and "properties" in spec.schema
+        assert set(spec.schema.get("required", [])) <= set(spec.schema["properties"])
+        assert spec.description and callable(spec.handler)
+
+
+def test_tool_names_match_specs():
+    from src.runner import mcp_desk
+    assert mcp_desk.TOOL_NAMES == tuple(f"mcp__desk__{s.name}" for s in tools.TOOL_SPECS)
+
+
+def test_session_wires_desk_tools(tmp_path, monkeypatch):
+    from src.config import settings
+    from src.registry.skills import SkillConfig
+    from src.runner import mcp_desk, session
+
+    monkeypatch.setattr(settings, "server_root", tmp_path)
+    monkeypatch.setattr(settings, "router_providers_enabled", "anthropic")
+    skill = SkillConfig(name="pm", body="# PM\n", model="claude-opus-5",
+                        permission_mode="acceptEdits",
+                        required_tools=["Read", "Glob", "Grep", "Bash"],
+                        isolation="workspace", role="manager", privilege_class="read-only",
+                        tags=["needs-desk-mcp"])
+    job = SimpleNamespace(
+        id=uuid.uuid4(), kind="pm", description="desk=atlas mode=respond", task_id=None,
+        created_by="desk",
+        payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    opts = session._build_options(job, tmp_path, skill, [])
+    assert set(opts.mcp_servers) == {"desk"}
+    assert set(mcp_desk.TOOL_NAMES) <= set(opts.allowed_tools)
+    assert "mcp__dispatch__enqueue_job" not in opts.allowed_tools
+    assert opts.hooks, "read-only guard hooks must be attached"

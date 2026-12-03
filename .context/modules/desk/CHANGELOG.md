@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The PM's tools
+
+**Agent task**: Project Desk phase 1, Task 7.
+**Files changed**:
+- `src/desk/tools.py` — `TOOL_SPECS` (nine tools), `call(name, job, args)` (the one entry point: always returns an MCP result, never raises, audits `desk_tool`), `render` (≤ 24,000 characters; a cut list reports `<key>_omitted`), `job_desk`, `context_from_job`.
+- `tests/test_desk_tools.py`.
+
+**Why**: the scope of every tool is the desk in the job payload; ids from another desk, unknown statuses, a request without the owner's message, an owner action without why/steps/source, a delivery without a source for its why — each is refused with a sentence the model can act on.
+
+**Side effects**: a `request` can only be created from an owner message (`from_message`), which copies the owner's words into `body` and makes `message:<id>` its `source_ref`. A PM cannot set `answer`, `snoozed_until`, `check_note` or `source`. Closing an owner action requires `evidence` (kept in the `update_item` event). `proposal` cards are refused until Phase 3.
+
 ## 2026-12-02 — Owner and system actions
 
 **Agent task**: Project Desk phase 1, Task 6.

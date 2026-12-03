@@ -2,6 +2,18 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — `desk` MCP server for the `pm` skill (Project Desk phase 1)
+
+**Agent task**: Project Desk phase 1, Task 7 (plan-2026-12-02-project-desk-phase1).
+**Files changed**:
+- `src/runner/mcp_desk.py` — NEW. Thin SDK adapter: `create_server(job)` exposes `src.desk.tools.TOOL_SPECS` as the in-process `desk` server; `TOOL_NAMES`.
+- `src/runner/session.py` — `_build_options`: a skill tagged `needs-desk-mcp` gets the `desk` server and its tool names in `allowed_tools` (same pattern as dispatch/projects). Nothing else in the file changed.
+- `tests/test_desk_tools.py::test_session_wires_desk_tools`.
+
+**Why**: a PM is read-only (INV-20); the ledger tools are its only write channel, and `acceptEdits` needs MCP tools listed in `allowed_tools` or the call raises a permission request no headless session can answer.
+
+**Side effects**: none for existing skills (no existing skill carries the tag). The tool logic and its tests live in the desk module (`src/desk/tools.py`).
+
 ## 2026-11-30 — a lapsed login fails the job instead of recording it `completed`; account-state failures are not escalated
 
 **Agent task**: owner-requested fix after the 2026-11-23 → 11-30 login lapse (every job for a week, all 44 schedule rows, recorded `completed` with `terminal_reason=error`; flag job 44c396ae, atlas-cio).

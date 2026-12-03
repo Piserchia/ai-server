@@ -1435,8 +1435,9 @@ def _build_options(
         kwargs["hooks"] = guards.make_guard_hooks(str(job.id), guard_workspace)
 
     # ── MCP server injection ──────────────────────────────────────────
-    # Skills opt in via "needs-projects-mcp" / "needs-dispatch-mcp" tags
-    # in their SKILL.md frontmatter. Tags are the sole source of truth.
+    # Skills opt in via "needs-projects-mcp" / "needs-dispatch-mcp" /
+    # "needs-desk-mcp" tags in their SKILL.md frontmatter. Tags are the sole
+    # source of truth.
     mcp_servers: dict[str, Any] = {}
     skill_tags = skill_cfg.tags if skill_cfg else []
 
@@ -1448,6 +1449,12 @@ def _build_options(
         from src.runner.mcp_dispatch import create_server as create_dispatch_mcp
         # Pass the job so dispatched children inherit task_id/parent_job_id
         mcp_servers["dispatch"] = create_dispatch_mcp(job)
+
+    if "needs-desk-mcp" in skill_tags:
+        # Project Desk (2026-12-02): the pm skill's ledger tools, scoped to
+        # the desk named in THIS job's payload (src/desk/tools.py).
+        from src.runner import mcp_desk
+        mcp_servers["desk"] = mcp_desk.create_server(job)
 
     if mcp_servers:
         kwargs["mcp_servers"] = mcp_servers
@@ -1470,6 +1477,9 @@ def _build_options(
             ]
         if "dispatch" in mcp_servers:
             mcp_tool_names.append("mcp__dispatch__enqueue_job")
+        if "desk" in mcp_servers:
+            from src.runner import mcp_desk
+            mcp_tool_names += list(mcp_desk.TOOL_NAMES)
         missing = [t for t in mcp_tool_names if t not in tools]
         if missing:
             tools = [*tools, *missing]
