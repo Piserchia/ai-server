@@ -167,6 +167,64 @@ def test_render_passes_small_results_through():
         "when"] == "2026-12-02T00:00:00+00:00"
 
 
+
+async def _commit(ledger, sha, days_ago, desk_id="atlas"):
+    when = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    await ledger.add_commits([{"desk_id": desk_id, "repo": desk_id, "sha": sha,
+                               "author": "a", "subject": "s", "body": None,
+                               "committed_at": when, "job_id": None}])
+    return when
+
+
+async def test_a_delivery_takes_its_date_from_the_commit_it_names(ledger):
+    # Found live 2026-12-03: a first briefing recorded ten deliveries from the
+    # last month and every one was stamped "today".
+    ctx = _ctx(ledger)
+    shipped = await _commit(ledger, "abc1234" + "0" * 33, days_ago=12)
+    await tools.record_delivery(ctx, {"what": "Chart", "why": "asked", "why_source": "commit",
+                                      "source": "session", "dedupe_key": "abc1234"})
+    assert ledger.deliveries[-1].delivered_at == shipped
+    # ... or from the evidence, the newest of the commits it lists
+    older = await _commit(ledger, "def5678" + "1" * 33, days_ago=20)
+    newer = await _commit(ledger, "fed9876" + "2" * 33, days_ago=3)
+    await tools.record_delivery(ctx, {
+        "what": "Table", "why": "asked", "why_source": "commit", "source": "loop",
+        "dedupe_key": "weekly-rollup-7",
+        "evidence": {"commits": ["def5678", "fed9876" + "2" * 33]}})
+    assert ledger.deliveries[-1].delivered_at == newer and older < newer
+
+
+async def test_a_stated_delivery_date_wins_over_the_commit(ledger):
+    ctx = _ctx(ledger)
+    await _commit(ledger, "abc1234" + "0" * 33, days_ago=12)
+    await tools.record_delivery(ctx, {
+        "what": "Chart", "why": "asked", "why_source": "commit", "source": "session",
+        "dedupe_key": "abc1234", "delivered_at": "2026-11-20T15:00:00Z"})
+    assert ledger.deliveries[-1].delivered_at == datetime(2026, 11, 20, 15, 0,
+                                                          tzinfo=timezone.utc)
+
+
+async def test_a_delivery_with_no_date_and_no_known_commit_is_refused(ledger):
+    ctx = _ctx(ledger)
+    await _commit(ledger, "abc1234" + "0" * 33, days_ago=12, desk_id="pickem")  # another desk's
+    for key in ("trader-T-0054", "abc1234", "abc", ""):
+        with pytest.raises(ToolRefused, match="when it shipped"):
+            await tools.record_delivery(ctx, {
+                "what": "Governor graded the week", "why": "x", "why_source": "CHANGELOG",
+                "source": "loop", "dedupe_key": key})
+    assert ledger.deliveries == []
+
+
+async def test_a_request_delivered_now_needs_no_date(ledger):
+    ctx = _ctx(ledger)
+    request = await ledger.create_item("atlas", "request", {"title": "Add a chart"},
+                                       created_by="owner")
+    before = datetime.now(timezone.utc)
+    await tools.record_delivery(ctx, {"what": "Chart added", "why": "the owner asked",
+                                      "why_source": "owner message", "source": "request",
+                                      "item_id": str(request.id)})
+    assert before <= ledger.deliveries[-1].delivered_at <= datetime.now(timezone.utc)
+
 # ── reads ───────────────────────────────────────────────────────────────────
 
 async def test_tools_refuse_cross_desk_item(ledger):
@@ -413,7 +471,7 @@ async def test_record_delivery_requires_why_source(ledger):
                                  "url": "https://x/y"}
     again = await tools.record_delivery(ctx, {
         "what": "Chart again", "why": "x", "why_source": "y", "source": "session",
-        "dedupe_key": "a" * 40})
+        "dedupe_key": "a" * 40, "delivered_at": "2026-12-01T10:00:00Z"})
     assert again["created"] is False and len(ledger.deliveries) == 1
     with pytest.raises(ToolRefused, match="not a date"):
         await tools.record_delivery(ctx, {"what": "w", "why": "y", "why_source": "z",

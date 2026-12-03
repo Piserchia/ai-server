@@ -314,6 +314,15 @@ class FakeStore:
                 and (since is None or c.committed_at >= since)]
         return sorted(rows, key=lambda c: c.committed_at, reverse=True)[:limit]
 
+    async def commit_date(self, desk_id, sha):
+        self._check()
+        sha = (sha or "").strip().lower()
+        if not rules.SHA_PREFIX.fullmatch(sha):
+            return None
+        times = [c.committed_at for c in self.commits
+                 if c.desk_id == desk_id and c.sha.startswith(sha)]
+        return max(times) if times else None
+
     async def last_commit_at(self, desk_id):
         self._check()
         times = [c.committed_at for c in self.commits if c.desk_id == desk_id]

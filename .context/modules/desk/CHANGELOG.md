@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-03 — A delivery is dated when it shipped, not when it was recorded
+
+**Agent task**: found while checking the first two real briefings (owner's instruction: check each board before starting the next).
+**Files changed**: `src/desk/tools.py` (`_delivered_at`; `record_delivery` schema text), `src/desk/store.py` (`commit_date(desk_id, sha)`), `src/desk/rules.py` (`SHA_PREFIX`), `skills/pm/SKILL.md` (intake step 6 and the tool list), tests (`test_desk_tools.py`, `test_desk_skill.py`, `test_desk_store_pg.py`, `desk_fakes.py`).
+**Why**: `record_delivery` defaulted `delivered_at` to now. The Props manager passed dates; the Atlas manager did not, and ten deliveries from 2026-11-18 to 2026-12-03 all read "shipped today", which also breaks the board's ordering and ages.
+**Side effects**: a `record_delivery` call with no `delivered_at`, no collected commit and no `item_id` is now refused with a sentence saying what to pass. The ten Atlas rows already written were corrected by hand from their commits' dates after this deployed (see the plan's "As built" section).
+**Gotchas discovered**: a tool default that is right for one caller (a request delivered now) was silently wrong for another (history read at intake). When a field's honest value cannot be derived, refuse rather than default.
+
 ## 2026-12-03 — Urgent "Needs you" cards send one Telegram message
 
 **Agent task**: spec §5.9 ("High-severity actions also send one Telegram message through the existing outbox"), pulled forward from phase 3 on the owner's decision of 2026-12-03 (asked: "how should you find out?" — answered: "Telegram, urgent only, now").
