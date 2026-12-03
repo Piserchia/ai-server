@@ -572,3 +572,18 @@ Both boards were true on every claim checked. The 150-turn cap was not approache
 29. A padded date (`2026-11-20T00:00:00Z`) is still midnight UTC, and neither the tool description nor the skill tells a manager that a bare date is the right form when it knows only the day.
 30. The date-only test does not pin the window's width (its "far" case is five days), the future clamp on that branch, or which of several commits is chosen.
 31. A whitespace-only `delivered_at` is now treated as absent rather than refused as "not a date".
+
+**All eight desks briefed, 2026-12-03** (each board spot-checked against the project's repository, ledgers or live site before the next briefing started; every claim tested was true):
+
+| Desk | Turns | List-equivalent | Minutes | Open "Needs you" (urgent) | Workstreams | Deliveries |
+|---|---|---|---|---|---|---|
+| `sportsbetting` (Vig) | 61 | $4.21 | 8 | 2 (1) | 3 | 8 |
+| `atlas` (Ledger) | 58 | $5.70 | 9 | 11 (3) | 7 | 10 |
+| `moneymachine` (Penny) | 52 | $3.98 | 9 | 9 (2) | 4 | 7 |
+| `platform` (Alfred) | 56 | $4.65 | 8 | 5 (1) | 4 | 7 |
+| `pickem` (Gus) | 43 | $2.85 | 7 | 1 (0) | 1 | 3 |
+| `baseball-bingo` (Dottie) | 35 | $1.87 | 4 | 1 (0) | 1 | 3 |
+| `content-forge` (Quill) | 44 | $2.13 | 5 | 4 (1) | 1 | 4 |
+| `knowledge` (Sage) | 59 | $2.76 | 6 | 2 (0) | 2 | 1 |
+
+Total $28.15 against the spec's $40–80 estimate (S2). Three alert messages covered the eight urgent cards. The third deploy (`8acbfc1`, 22:44Z) completed without the false failure. Phase 1's "done when" (spec §6) is met except for one clause nobody has exercised yet: a question and a request typed by the owner to a manager.
