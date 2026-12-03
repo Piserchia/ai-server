@@ -107,6 +107,15 @@ class Settings(BaseSettings):
     # mirrors the bot's legacy_mode). Flipping it needs a bot-only restart.
     notify_outbox: bool = True
 
+    # Project Desk (spec-2026-12-02-project-desk). DESK_ENABLED=0 is the kill
+    # switch: the tick does nothing and the Desk API is read-only. The budget
+    # is list-equivalent dollars of PM (and later evaluator) sessions over the
+    # trailing 7 days — past it, the tick wakes no PM on its own; an owner
+    # message always does. Never a bill.
+    desk_enabled: bool = True
+    desk_weekly_budget_usd: float = 40.0
+    desk_system_wakes_per_day: int = 6
+
     # Domain (Phase 3+)
     server_domain: str = ""
 
