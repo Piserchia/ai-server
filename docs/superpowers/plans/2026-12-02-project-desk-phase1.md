@@ -543,7 +543,7 @@ Phase 1 was pushed and deployed on 2026-12-03 (`3aee4b1`, 20:37Z) on the owner's
 
 Both boards were true on every claim checked. The 150-turn cap was not approached.
 
-**Found by those briefings, fixed the same day:** `record_delivery` defaulted `delivered_at` to now, and the Atlas manager, which passed no dates, stamped ten deliveries from the previous month as shipped today (`ca40c96`, `c490663`). The ten rows keep today's date until they are corrected by hand once the fix is deployed (their commit dates are in `desk_commits`); that correction is recorded in the desk module's changelog when it is done.
+**Found by those briefings, fixed the same day:** `record_delivery` defaulted `delivered_at` to now, and the Atlas manager, which passed no dates, stamped ten deliveries from the previous month as shipped today (`ca40c96`, `c490663`). The ten rows were corrected by hand at 21:47Z once the fix was live (eight from `desk_commits`, two from the dated CHANGELOG entries they cite); the desk module's changelog has the before-values.
 
 **Pulled forward from phase 3 on the owner's decision:** one Telegram message for urgent "Needs you" cards (`dd8a23e`, `29ab477`).
 
@@ -563,3 +563,5 @@ Both boards were true on every claim checked. The 150-turn cap was not approache
 25. An undated replay of a delivery already recorded is refused instead of answered `created: false` (the date is worked out before the dedupe lookup).
 26. A request already `delivered` still takes "now" for a second undated delivery.
 27. `test_the_date_is_the_newest_of_all_the_commits_a_delivery_names` builds fourteen distinct shas, not fifteen (it still fails under the old cap).
+
+**Second deploy (`cbea9e9`, 21:43Z)**: live and verified — the first tick sent one Telegram message for the five urgent cards (one notice row, `sent`, first attempt). The deploy JOB read `failed`, though: after scheduling the detached runner restart (20 s) the session went on to write up a gotcha it had found (the skill's stash command names `docs/Troubleshooting.md`; the file is `docs/TROUBLESHOOTING.md`), the restart killed it (exit 143), a failed-job card went to Telegram and the escalation re-ran the deploy, which found nothing left to do. Both are defects in `skills/server-deploy/SKILL.md`, an executor skill on the protected list: raised with the owner, not changed here.
