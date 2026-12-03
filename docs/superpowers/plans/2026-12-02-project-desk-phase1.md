@@ -529,3 +529,37 @@ Second review (the fix commit `d6248ca` only): **LGTM, deployable as is**; all s
 
 Watch the first briefing closely: it is the first real test of the 150-turn cap and of the failed-briefing chat line.
 
+
+## After the deploy (2026-12-03)
+
+Phase 1 was pushed and deployed on 2026-12-03 (`3aee4b1`, 20:37Z) on the owner's "Deploy now". Verified on production: migration 009, eight managers hired, three launch cards, `desk loop started` in the runner log, git collection working under launchd with no problems logged, `/desk` and `/api/desk/*` answering 401 without a login. The owner's other answers of that day are in the spec, §14.
+
+**First briefings** (the owner chose all eight, one at a time, each board checked before the next):
+
+| Desk | Turns (cap 150) | List-equivalent | Minutes | Board | Checked against |
+|---|---|---|---|---|---|
+| `sportsbetting` (Vig) | 61 | $4.21 | 8 | 3 workstreams, 2 owner actions, 8 deliveries | commit hashes of all 8 deliveries; `/api/record/summary` figures; the P2.6 report's gate count; `.context/CONTEXT.md` lines cited by both owner actions; live probe of `/me` |
+| `atlas` (Ledger) | 58 | $5.70 | 9 | 7 workstreams, 11 owner actions, 10 deliveries | runtime clone at 2026-10-16 and 373 behind; `evaluation/BACKLOG.md` "Owner actions" list; alpha-lab E-0087 (2026-10-01); firm ledger DR-F3 |
+
+Both boards were true on every claim checked. The 150-turn cap was not approached.
+
+**Found by those briefings, fixed the same day:** `record_delivery` defaulted `delivered_at` to now, and the Atlas manager, which passed no dates, stamped ten deliveries from the previous month as shipped today (`ca40c96`, `c490663`). The ten rows keep today's date until they are corrected by hand once the fix is deployed (their commit dates are in `desk_commits`); that correction is recorded in the desk module's changelog when it is done.
+
+**Pulled forward from phase 3 on the owner's decision:** one Telegram message for urgent "Needs you" cards (`dd8a23e`, `29ab477`).
+
+**Reviews** (one fresh reviewer per change, then the same reviewer on the fix):
+- Alert, `dd8a23e`: "LGTM with fixes" — the sanitiser that makes manager-written text untappable could be slipped with a character Telegram deletes before parsing (`/<U+202E>resume`). Fixed in `29ab477`; re-check against a port of TDLib's parser: **LGTM**, zero entities over 28,248 placed inputs, every code point around every sigil, and 250,000 fuzz strings. Not checked against a live message.
+- Delivery dates, `ca40c96`: "LGTM with fixes" — any `item_id` still took "now"; the changelog claimed the hand correction as done. Fixed in `c490663`; re-check: **LGTM**.
+
+**Deferred minors from these two reviews** (continuing the numbering above):
+
+18. A notice the outbox gives up on (five attempts, about ten minutes of Telegram being unreachable) is not re-sent: the card is already marked told.
+19. Alert marks are written one transaction per card after the enqueue; a failure in between re-announces those cards after ten minutes. The ten-minute gap is per runner process.
+20. `store.alerted_item_ids` and `store.commit_date` are exercised only by the opt-in Postgres tests (same class as minor 11).
+21. `tests/test_desk_tick.py` assumes `desk.yml` has exactly one high launch card; alert message order is not asserted.
+22. Link previews are on for alert messages, so Telegram's servers fetch the Desk's own card address when `DESK_PUBLIC_URL` is set.
+23. Bank-card numbers, TON addresses and phone numbers in manager-written text are still marked up by Telegram (none sends anything to the bot).
+24. The alert filter drops zero-width joiners (joined emoji split), can leave a double space, and swallows a word glued in front of a link into the marker; three of its four dropped Unicode categories and the marker text are not pinned by a test.
+25. An undated replay of a delivery already recorded is refused instead of answered `created: false` (the date is worked out before the dedupe lookup).
+26. A request already `delivered` still takes "now" for a second undated delivery.
+27. `test_the_date_is_the_newest_of_all_the_commits_a_delivery_names` builds fourteen distinct shas, not fifteen (it still fails under the old cap).
