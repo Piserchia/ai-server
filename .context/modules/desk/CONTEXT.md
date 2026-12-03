@@ -1,15 +1,110 @@
 # Desk module
 
-**Paths:** `src/desk/config.py` (more files land as Project Desk phase 1 proceeds — this file is completed in the plan's Task 12)
+**Paths:** `src/desk/config.py`, `src/desk/rules.py`, `src/desk/store.py`, `src/desk/collector.py`, `src/desk/actions.py`, `src/desk/tools.py`, `src/desk/tick.py`, `src/desk/views.py`, `desk.yml`, `desk_app/`, `skills/pm/SKILL.md` — with `src/runner/mcp_desk.py` (the SDK adapter, runner module) and `src/gateway/desk_api.py` (the routes, gateway module).
 
 ## Purpose
 
-The Project Desk: a Postgres ledger of what each project is working on, what
-is blocked and what shipped, one project-manager agent per desk, and the web
-app the owner reads it in. Spec:
-`docs/superpowers/specs/2026-12-02-project-desk-design.md`. Plan:
+The Project Desk: what the owner opens instead of terminals and markdown
+files. Per project ("desk") it shows what is being worked on, what is
+blocked, what shipped and why, and the short list of things only the owner
+can unblock; and it gives each desk a project-manager agent the owner can
+type to. Spec: `docs/superpowers/specs/2026-12-02-project-desk-design.md`
+(accepted 2026-12-02). Phase 1 plan:
 `docs/superpowers/plans/2026-12-02-project-desk-phase1.md`.
+
+Phase 1 ("See") is what exists: the ledger, the tick, the `pm` skill
+(intake, respond, standup) and the app. A PM cannot start work yet — work
+orders, workers and evaluators are Phase 2; lessons, scorecards and firing
+are Phase 3. The tables for both already exist (migration 009).
+
+## How it fits together
+
+```
+owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
+                                     │  reads/writes
+                                     ▼
+   pm job ──► desk MCP tools ──► desk_* tables (Postgres)  ◄── tick (runner, 60 s, no model)
+   (read-only session)                ▲                           │ git log → desk_commits
+                                      └── enqueue `pm` job ◄──────┘ re-wake / standup
+```
+
+- **Ledger** — eight `desk_*` tables (`src/models.py`, migration 009).
+  `desk_id` is a key of `desk.yml`, not a foreign key.
+- **`desk.yml`** — static facts per desk: projects, repos, skill prefixes,
+  documents to read first, PM name and voice, bench, launch cards.
+- **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
+  run, collects commits every 10 minutes, writes each open request's check
+  note in words, re-wakes a PM whose owner message went unanswered (3 tries),
+  wakes at most one standup per desk per 20 hours.
+- **PM** — one skill, `pm`, for every desk. Identity comes from the ledger
+  through `desk_brief`. Read-only (INV-20), workspace clone, its only write
+  channel is the `desk` MCP tools, scoped to the desk in its job payload.
+- **App** — build-less ES modules in `desk_app/`, served at `/desk`, polling
+  `/api/desk/*` every 8 seconds.
+
+A desk job is any job whose payload has a `desk` mapping:
+`{"project_slug": <primary, omitted for platform>, "desk": {"role": "pm", "desk_id": "<id>", "mode": "<intake|respond|standup>"}}`,
+`kind="pm"`, `created_by="desk"`. The runner does not escalate such a job,
+sends no Telegram card for it and runs no learning extraction on it
+(`rules.is_desk_job`).
 
 ## Public interface
 
-- `src.desk.config.load_desks(path=None) -> dict[str, DeskSpec]` — the desks of the repo-root `desk.yml`, in file order, validated. `get_desk(desk_id)`, `desk_for_job(kind, project_slug, desks) -> str` (project slug, else longest skill prefix, else `platform`).
+- `config.load_desks(path=None) -> dict[str, DeskSpec]` (file order, cached per mtime), `get_desk(desk_id)`, `desk_for_job(kind, project_slug, desks) -> str` (project slug, else longest skill prefix, else `platform`). `DeskConfigError` names the desk and field.
+- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload)`.
+- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `event_job_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
+- `collector.collect_once(desks) -> {desk_id: inserted}`; `read_repo(repo) -> (commits, problem)` never raises; `pick_repo_path(repo)`.
+- `actions`: `enqueue_pm(desk_id, mode, *, source, note="", front=False) -> Job | None`; `post_owner_message(desk_id, body)`; `item_action(item_id, action, *, answer=None, days=None)` with `ITEM_ACTIONS = answer|done|snooze|dismiss|nudge|cancel|reopen`; `request_intake(desk_id)`; `ensure_managers(desks)`; `ensure_seed_cards(desks)`. `ActionRefused` / `NotFound` carry the sentence the owner sees.
+- `tools`: `TOOL_SPECS` (`desk_brief`, `desk_item`, `desk_commits`, `desk_jobs`, `post_message`, `upsert_item`, `update_item`, `record_delivery`, `set_brief`); `call(name, job, args)` — the one entry point, always returns an MCP result; `job_desk(job, desks)`; `render(result)`.
+- `tick.desk_loop(shutdown)`; `tick_once(now, state)`; `standup_due(manager, last_activity_at=, now=)`.
+- `views` (pure): `card`, `delivery_card`, `message_out`, `manager_out`, `commit_out`, `job_out`, `build_fleet`, `build_home`, `build_project`, `build_item`.
+- Routes (`src/gateway/desk_api.py`): `GET /api/desk/home`, `GET /api/desk/fleet`, `GET /api/desk/projects/{desk}`, `GET|POST /api/desk/projects/{desk}/messages`, `POST /api/desk/projects/{desk}/manager/intake`, `GET /api/desk/items/{id}`, `POST /api/desk/items/{id}/actions`, `GET /api/desk/deliveries`, `GET /desk`, `GET /desk/{path}`, `GET /classic`.
+
+## Configuration
+
+| Setting (`.env`) | Default | Meaning |
+|---|---|---|
+| `DESK_ENABLED` | `1` | `0` = kill switch: the tick does nothing, every Desk POST answers 409, reads still work |
+| `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of desk sessions (kind `pm`) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
+| `DESK_SYSTEM_WAKES_PER_DAY` | `6` | Cap on tick-initiated wakes per desk per UTC day |
+
+## Key rules
+
+- Only `store.py` touches `desk_*`. Only `rules.py` decides what a card may say.
+- A request is created only from an owner message (`upsert_item(kind="request", from_message=…)`); its `body` is the owner's words.
+- An owner action must carry why, steps or a question, and a source. Closing one needs evidence.
+- A delivery's why needs a `why_source`, or both say `not recorded`.
+- One queued `pm` job per desk. A running one does not block a wake.
+- The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
+- The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
+- Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.
+
+## Owner items (prepared, not done by any agent)
+
+Seeded as "Needs you" cards on the `platform` desk (`desk.yml`):
+
+1. **Cloudflare Access on the dashboard hostname** (spec §7 S4).
+2. **Two lines in `.context/org/ORG.md`** (S3; the file is owner-only): a
+   `Project Office` row in the division index, and one sentence after "as its
+   only mutation channel." saying project managers have one more, narrower
+   channel — the desk ledger, through the `desk` MCP tools.
+3. **Reload Caddy** so the narrowed apex `/api` proxy takes effect (a deploy
+   does not reload Caddy).
+
+Also the owner's: the one-time intake spend (S2) — each desk's first briefing
+is started from the Desk ("Brief <name>"), one long session each.
+
+## Dependencies
+
+- Uses: `src/config.py`, `src/db.py`, `src/models.py`, `src/audit_log.py`, `src/runner/quota.py` (pause state), `src/registry/models.py` (enabled providers, API only).
+- Used by: `src/runner/main.py` (`desk_loop`, `is_desk_job`), `src/runner/session.py` via `src/runner/mcp_desk.py`, `src/gateway/web.py` via `src/gateway/desk_api.py`.
+
+## Testing
+
+- Always on: `tests/test_desk_{config,rules,models,collector,actions,tools,tick,views,api,skill,app_static,fakes}.py`. Code above the store is tested against `tests/desk_fakes.FakeStore`; `test_desk_fakes.py` keeps its signatures equal to the real store's.
+- Opt-in Postgres round-trips: `tests/test_desk_store_pg.py` with `AI_SERVER_RUN_DB_TESTS=1` (see `skills/GOTCHAS.md` for the safe invocation).
+- The app in a real browser: `scripts/desk-demo-seed.py` → `scripts/desk-demo-server.py` → `node scripts/desk-drive.mjs` (see `skills/PATTERNS.md`).
+
+## Gotchas
+
+See `skills/GOTCHAS.md`.

@@ -40,8 +40,8 @@ service with `launchctl kickstart -k gui/$UID/com.assistant.<name>`.
 KeepAlive is `Crashed=true, SuccessfulExit=false` — a crash restarts, a clean
 exit stays down (deliberate).
 
-- **runner** (`src/runner/main.py`) — consumes `jobs:queue`, spawns Agent SDK sessions, writes audit logs. Contains the scheduler, cancel-listener, and event loop as async tasks. Acquires a concurrency slot before popping Redis; heals stranded rows at startup.
-- **web** (`src/gateway/web.py`) — FastAPI; `/api/jobs` REST + dashboard on localhost:8080; unauthenticated `/health` (published at `health.chrispiserchia.com`).
+- **runner** (`src/runner/main.py`) — consumes `jobs:queue`, spawns Agent SDK sessions, writes audit logs. Contains the scheduler, cancel-listener, event loop and the Project Desk tick as async tasks. Acquires a concurrency slot before popping Redis; heals stranded rows at startup.
+- **web** (`src/gateway/web.py`) — FastAPI on localhost:8080; `/` leads to the **Project Desk** (`/desk`, `/api/desk/*` — the owner's front page: a "Needs you" inbox, a board per project, a chat with each project's manager agent; `.context/modules/desk/CONTEXT.md`); `/api/jobs` REST and the older dashboard at `/classic`; unauthenticated `/health` (published at `health.chrispiserchia.com`).
 - **bot** (`src/gateway/telegram_bot.py`) — Telegram polling + done notifications; chat-ID allowlist.
 - **caddy** (`com.assistant.caddy`) — reverse proxy on :80 only; TLS terminates at Cloudflare. Per-project vhosts in `Caddyfile.d/`.
 - **cloudflared** — named tunnel `ai-server`, installed as a **system LaunchDaemon** (`/Library/LaunchDaemons/com.cloudflare.cloudflared.plist`) — NOT installed by `scripts/install-launchd.sh`; a rebuild must re-install it by hand.

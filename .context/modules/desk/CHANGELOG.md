@@ -2,6 +2,19 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Module docs, system map, troubleshooting
+
+**Agent task**: Project Desk phase 1, Task 12.
+**Files changed**:
+- `.context/modules/desk/CONTEXT.md` (complete), `skills/PATTERNS.md` (demo data + browser run; adding a tool; adding a store function), `skills/DEBUG.md` (first checks).
+- `.context/SYSTEM.md` — module-graph rows for every `src/desk/*.py`, `src/runner/mcp_desk.py`, `src/gateway/desk_api.py` and the demo scripts; a "Project Desk" section.
+- `.context/modules/runner/CONTEXT.md`, `.context/modules/gateway/CONTEXT.md`, `.context/modules/hosting/{CONTEXT,CHANGELOG}.md`, `SERVER.md`, `docs/TROUBLESHOOTING.md` (three symptoms), `.context/INDEX.md`, `.env.example`.
+- `Caddyfile` — the apex forwards only `/api/projects/public` (see the hosting changelog).
+
+**Why**: CLAUDE.md's documentation map; and spec §5.11's proxy narrowing, done as a tracked change with the reload left as an owner card.
+
+**Side effects**: the Caddyfile change is inert until Caddy is reloaded on the server.
+
 ## 2026-12-02 — The Desk app
 
 **Agent task**: Project Desk phase 1, Task 11.

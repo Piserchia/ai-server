@@ -241,6 +241,14 @@ real origin IP.
   independent of the Mac, so a dead runner / sleeping Mac / dropped tunnel produces an
   alert instead of silence. Deploy + secrets: see `ops/heartbeat-worker/README.md`.
 
+## Public hostname and the API (2026-12-02)
+
+`chrispiserchia.com` (the apex) serves `static/` and forwards exactly one API
+path to the gateway: `/api/projects/public`, the landing page's only call.
+Every other `/api/…` path — the jobs API, the Project Desk's `/api/desk/*` —
+is served on `dashboard.chrispiserchia.com` only. A Caddyfile change needs
+`caddy reload --config ./Caddyfile` on the server; a deploy does not do it.
+
 ## Gotchas
 
 - `cloudflared tunnel login` needs a browser. Run at the Mac's console, not over SSH.
