@@ -2,7 +2,9 @@
 Web gateway. FastAPI.
 
 Endpoints:
-- GET  /                           — HTMX dashboard shell
+- GET  /                           — redirects to /desk (the Project Desk app)
+- GET  /classic                    — the HTMX dashboard shell (jobs, projects, schedules)
+- /api/desk/*, /desk/*             — the Project Desk (src/gateway/desk_api.py)
 - GET  /health                     — unauthenticated liveness probe (503 if runner heartbeat stale or DB/Redis down)
 - POST /api/jobs                   — create a job (supports model/effort/permission in body)
 - GET  /api/jobs                   — list jobs
@@ -30,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text, update as sql_update
@@ -959,5 +961,14 @@ _INDEX_HTML = _INDEX_TEMPLATE.replace("{{MODEL_OPTIONS}}", _model_options_html()
 
 
 @app.get("/", response_class=HTMLResponse, dependencies=[Depends(_check_auth)])
-async def index() -> str:
-    return _INDEX_HTML
+async def index() -> RedirectResponse:
+    # The Project Desk is the front page since 2026-12-02; this page (jobs,
+    # projects, schedules) is still served, unchanged, at /classic.
+    return RedirectResponse("/desk", status_code=307)
+
+
+# The Project Desk: /api/desk/*, the app under /desk, and /classic. Imported
+# last because the module reads names defined above (lazily, at request time).
+from src.gateway import desk_api  # noqa: E402
+
+app.include_router(desk_api.router)

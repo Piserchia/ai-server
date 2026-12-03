@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Views
+
+**Agent task**: Project Desk phase 1, Task 10.
+**Files changed**:
+- `src/desk/views.py` — pure shaping: `card`, `delivery_card`, `message_out`, `manager_out`, `commit_out`, `job_out`, `build_fleet`, `build_home`, `build_project`, `build_item`.
+- `tests/test_desk_views.py`.
+
+**Why**: the API routes stay a list of store calls; everything about what the app sees is one pure module.
+
+**Side effects**: money appears only as `cost_usd_list` / `week_usd` (list-equivalent). Ages under 48 hours are shown in hours ("24 h"), then days.
+
 ## 2026-12-02 — The tick
 
 **Agent task**: Project Desk phase 1, Task 9.

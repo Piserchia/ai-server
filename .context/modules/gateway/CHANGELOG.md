@@ -2,6 +2,18 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — The Project Desk routes; `/` now leads to `/desk`, the old dashboard is at `/classic`
+
+**Agent task**: Project Desk phase 1, Task 10 (plan-2026-12-02-project-desk-phase1).
+**Files changed**:
+- `src/gateway/desk_api.py` — NEW. `router` with `GET /api/desk/{home,fleet}`, `GET /api/desk/projects/{desk}`, `GET|POST /api/desk/projects/{desk}/messages`, `POST /api/desk/projects/{desk}/manager/intake`, `GET /api/desk/items/{id}`, `POST /api/desk/items/{id}/actions`, `GET /api/desk/deliveries`, the app's files at `GET /desk` and `GET /desk/{path}` (`safe_app_path`: allowed suffixes only, no dot-files, nothing that resolves outside `desk_app/`), and `GET /classic`. Every route depends on `require_owner`, which delegates to the unchanged `web._check_auth`.
+- `src/gateway/web.py` — two hunks, neither touching an auth line: `index()` now returns a 307 to `/desk`; the last lines import `desk_api` and `app.include_router(desk_api.router)`. `_INDEX_HTML` itself is unchanged and is what `/classic` serves.
+- `tests/test_desk_api.py`, `tests/test_desk_views.py`.
+
+**Why**: the Desk is the front page (spec §5.8); the old three-table page stays reachable.
+
+**Side effects**: bookmarks to `/` land on the Desk. Tests that need to bypass the Desk's auth override `desk_api.require_owner` (not `web._check_auth`). Errors are sentences: 400 refused, 404 unknown desk/card, 409 `DESK_ENABLED=0` (POST only; GETs still answer), 503 when the `desk_*` tables are missing. The web process still never reads a repo.
+
 ## 2026-10-29 — E4: `/clear` requires a confirm button
 
 **Agent task**: Observability Phase 1 Tier B E4 (recut plan; design of record P0 plan Task 9; spec §4.1).
