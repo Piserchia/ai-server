@@ -42,19 +42,23 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
 - **App** — build-less ES modules in `desk_app/`, served at `/desk`, polling
   `/api/desk/*` every 8 seconds.
 
-A desk job is any job whose payload has a `desk` mapping:
+A desk job is a job **the Desk itself created** (`created_by="desk"`) whose
+payload has a `desk` mapping:
 `{"project_slug": <primary, omitted for platform>, "desk": {"role": "pm", "desk_id": "<id>", "mode": "<intake|respond|standup>"}}`,
-`kind="pm"`, `created_by="desk"`. The runner does not escalate such a job,
-sends no Telegram card for it and runs no learning extraction on it
-(`rules.is_desk_job`).
+`kind="pm"`. Both halves are required (`rules.is_desk_job(payload, created_by)`):
+the payload alone proves nothing, because any session holding the dispatch
+tool can write one. The runner does not escalate a desk job, sends no
+Telegram card for it and runs no learning extraction on it; its tools act on
+the desk its payload names. The dispatch MCP additionally refuses `kind="pm"`
+and strips a `desk` payload key.
 
 ## Public interface
 
 - `config.load_desks(path=None) -> dict[str, DeskSpec]` (file order, cached per mtime), `get_desk(desk_id)`, `desk_for_job(kind, project_slug, desks) -> str` (project slug, else longest skill prefix, else `platform`). `DeskConfigError` names the desk and field.
-- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload)`.
-- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `event_job_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
+- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload, created_by)`, `DESK_CREATED_BY`.
+- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `list_events`, `event_job_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `open_item_by_source`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
 - `collector.collect_once(desks) -> {desk_id: inserted}`; `read_repo(repo) -> (commits, problem)` never raises; `pick_repo_path(repo)`.
-- `actions`: `enqueue_pm(desk_id, mode, *, source, note="", front=False) -> Job | None`; `post_owner_message(desk_id, body)`; `item_action(item_id, action, *, answer=None, days=None)` with `ITEM_ACTIONS = answer|done|snooze|dismiss|nudge|cancel|reopen`; `request_intake(desk_id)`; `ensure_managers(desks)`; `ensure_seed_cards(desks)`. `ActionRefused` / `NotFound` carry the sentence the owner sees.
+- `actions`: `enqueue_pm(desk_id, mode, *, source, note="", front=False) -> Job | None`; `post_owner_message(desk_id, body)`; `item_action(item_id, action, *, answer=None, days=None)` with `ITEM_ACTIONS = answer|done|snooze|dismiss|nudge|cancel|reopen`; `request_intake(desk_id)`; `ensure_managers(desks)`; `ensure_seed_cards(desks)`. `ActionRefused` / `NotFound` / `WakeFailed` carry the sentence the owner sees. A `pm` row whose queue push fails is cancelled at once (never left `queued`).
 - `tools`: `TOOL_SPECS` (`desk_brief`, `desk_item`, `desk_commits`, `desk_jobs`, `post_message`, `upsert_item`, `update_item`, `record_delivery`, `set_brief`); `call(name, job, args)` — the one entry point, always returns an MCP result; `job_desk(job, desks)`; `render(result)`.
 - `tick.desk_loop(shutdown)`; `tick_once(now, state)`; `standup_due(manager, last_activity_at=, now=)`.
 - `views` (pure): `card`, `delivery_card`, `message_out`, `manager_out`, `commit_out`, `job_out`, `build_fleet`, `build_home`, `build_project`, `build_item`.
@@ -72,9 +76,15 @@ sends no Telegram card for it and runs no learning extraction on it
 
 - Only `store.py` touches `desk_*`. Only `rules.py` decides what a card may say.
 - A request is created only from an owner message (`upsert_item(kind="request", from_message=…)`); its `body` is the owner's words.
-- An owner action must carry why, steps or a question, and a source. Closing one needs evidence.
+- An owner action must carry all five things spec §5.9 lists: why, what it unblocks, steps or a question, effort, source. Closing one needs evidence — through `update_item` AND through `upsert_item`.
+- `upsert_item` on an existing open card is an update and obeys the same rules: it cannot change the card's kind, rewrite the owner's words, or change who raised it. `source_ref` is unique per card.
+- A list entry (step, plan line, criterion) over 500 characters is refused, never cut: a step can be a command the owner copies.
+- What a PM reads is data, not instructions (skill rule 7).
+- `DESK_ENABLED=0` stops the tick's wakes, the API's writes and the PM tools of a session already running.
+- The collector runs as a background task of the tick; no step waits for git.
 - A delivery's why needs a `why_source`, or both say `not recorded`.
 - One queued `pm` job per desk. A running one does not block a wake.
+- Every Desk POST must be `application/json` (415 otherwise): the cross-site request guard.
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
 - The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
 - Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.

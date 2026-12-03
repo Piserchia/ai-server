@@ -34,8 +34,12 @@ async def world(monkeypatch, fake_redis):
     fake.collect_calls = 0
     fake.paused = False
 
+    fake.collect_gate = None          # set to an asyncio.Event to make collection hang
+
     async def collect_once(desks):
         fake.collect_calls += 1
+        if fake.collect_gate is not None:
+            await fake.collect_gate.wait()
         return {d: 0 for d in desks}
 
     async def is_paused():
@@ -80,15 +84,104 @@ async def test_first_tick_hires_and_seeds_once(world):
     assert len([i for i in world.items if i.source == "seed"]) == 3
 
 
+async def _settle(state) -> None:
+    """Let a background collection finish (it runs beside the tick)."""
+    if state.collect_task is not None:
+        await asyncio.wait([state.collect_task], timeout=2)
+
+
 async def test_collect_interval(world):
     state = TickState()
     start = _now()
     await tick.tick_once(start, state)
+    await _settle(state)
     await tick.tick_once(start + timedelta(seconds=60), state)
     await tick.tick_once(start + timedelta(seconds=599), state)
+    await _settle(state)
     assert world.collect_calls == 1
     await tick.tick_once(start + timedelta(seconds=600), state)
+    await _settle(state)
     assert world.collect_calls == 2
+
+
+async def test_a_hung_collection_never_holds_up_the_tick(world):
+    # Review finding I4: with the network down every `git fetch` waits out its
+    # timeout. Notes and re-wakes must not wait with it.
+    world.collect_gate = asyncio.Event()
+    state = TickState()
+    now = _now()
+    out = await asyncio.wait_for(tick.tick_once(now, state), timeout=2)
+    await asyncio.sleep(0)                          # let the background task start
+    assert out["collected"] is None and world.collect_calls == 1
+    item = await world.create_item("atlas", "request", {"title": "x"}, created_by="owner")
+    message = await world.add_message("atlas", "owner", "hello?")
+    message.created_at = now - timedelta(minutes=10)
+    out = await asyncio.wait_for(
+        tick.tick_once(now + timedelta(seconds=700), state), timeout=2)
+    assert out["notes"] == 1 and item.check_note and out["rewoken"] == ["atlas"]
+    assert world.collect_calls == 1                 # no second collection piled on the first
+    world.collect_gate.set()
+    await _settle(state)
+    out = await tick.tick_once(now + timedelta(seconds=760), state)
+    assert out["collected"] == {d: 0 for d in DESKS}        # reported once it finished
+    await _settle(state)
+
+
+async def test_a_failed_collection_is_logged_and_tried_again(world, monkeypatch, caplog):
+    async def boom(desks):
+        world.collect_calls += 1
+        raise RuntimeError("git exploded")
+
+    monkeypatch.setattr(tick.collector, "collect_once", boom)
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    await _settle(state)
+    with caplog.at_level("ERROR", logger="src.desk.tick"):
+        out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["collected"] is None and "desk collector failed" in caplog.text
+    await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    await _settle(state)
+    assert world.collect_calls == 2
+
+
+async def test_one_failing_step_does_not_starve_the_others(world, monkeypatch, caplog):
+    # Review finding m15/m9: steps are independent.
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    message = await world.add_message("atlas", "owner", "hello?")
+    message.created_at = now - timedelta(minutes=10)
+
+    async def broken(*a, **k):
+        raise RuntimeError("notes query broke")
+
+    monkeypatch.setattr(tick, "_write_check_notes", broken)
+    with caplog.at_level("ERROR", logger="src.desk.tick"):
+        out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["rewoken"] == ["atlas"]
+    assert out["errors"] == ["check notes: RuntimeError"]
+    assert "desk tick step failed: check notes" in caplog.text
+
+
+async def test_seeding_failure_is_retried_and_does_not_stop_the_tick(world, monkeypatch):
+    calls = {"n": 0}
+    real = actions.ensure_seed_cards
+
+    async def flaky(desks):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("unique index")
+        return await real(desks)
+
+    monkeypatch.setattr(tick.actions, "ensure_seed_cards", flaky)
+    state = TickState()
+    now = _now()
+    out = await tick.tick_once(now, state)
+    assert out["errors"] == ["first run: RuntimeError"] and state.started is False
+    assert len(world.managers) == 8                     # hiring happened, the rest ran
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["seeded"] == 3 and state.started is True and "errors" not in out
 
 
 async def test_check_notes_written_only_on_change(world):
@@ -100,7 +193,7 @@ async def test_check_notes_written_only_on_change(world):
     item.created_at = now - timedelta(hours=2)
     out = await tick.tick_once(now, state)
     assert out["notes"] == 1
-    assert item.check_note == "Not delivered: recorded 2 h ago, not planned yet"
+    assert item.check_note == "Not delivered: asked 2 h ago, not planned yet"
     assert item.checked_at == now
     # same words a minute later → not rewritten
     out = await tick.tick_once(now + timedelta(seconds=60), state)
@@ -210,8 +303,16 @@ def test_standup_due_rules():
                    last_activity_at=hours(1), now=now)
 
 
+async def _collect_tick(now, state):
+    """A tick on which a collection is due, plus the following one that sees it
+    finished and evaluates standups."""
+    await tick.tick_once(now, state)
+    await _settle(state)
+    return await tick.tick_once(now + timedelta(seconds=1), state)
+
+
 async def _briefed_desk_with_activity(world, state, now):
-    await tick.tick_once(now, state)                                # hires, seeds, collects
+    await _collect_tick(now, state)                                 # hires, seeds, collects
     manager = await world.current_manager("atlas")
     manager.last_intake_at = now - timedelta(hours=30)
     await world.add_commits([dict(
@@ -224,14 +325,15 @@ async def test_standup_enqueued_once_per_window(world):
     state = TickState()
     now = _now()
     await _briefed_desk_with_activity(world, state, now)
-    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    out = await _collect_tick(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
     assert out["standups"] == ["atlas"]
     job = _pm_jobs(world)[-1]
     assert job.payload["desk"]["mode"] == "standup"
     assert job.payload["model"] == "claude-sonnet-4-6"
     # the job failed; the next pass must NOT try again inside the window
     job.status = "failed"
-    out = await tick.tick_once(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S), state)
+    job.completed_at = _now()
+    out = await _collect_tick(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S + 5), state)
     assert out["standups"] == [] and len(_pm_jobs(world)) == 1
 
 
@@ -241,12 +343,13 @@ async def test_standup_counts_non_desk_jobs_as_activity_but_not_pm_jobs(world):
     await tick.tick_once(now, state)
     manager = await world.current_manager("atlas")
     manager.last_intake_at = now - timedelta(hours=30)
-    world.add_job(status="completed", payload=PM_PAYLOAD, created_at=now - timedelta(hours=1))
-    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    world.add_job(status="completed", payload=PM_PAYLOAD, created_at=now - timedelta(hours=1),
+                  completed_at=now - timedelta(minutes=50))
+    out = await _collect_tick(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
     assert out["standups"] == []                 # a PM job is not project activity
     world.add_job(kind="atlas-build", status="completed", payload={"project_slug": "atlas"},
-                  created_at=now - timedelta(hours=1))
-    out = await tick.tick_once(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S), state)
+                  created_by="scheduler", created_at=now - timedelta(hours=1))
+    out = await _collect_tick(now + timedelta(seconds=2 * tick.COLLECT_EVERY_S + 5), state)
     assert out["standups"] == ["atlas"]
 
 
@@ -268,8 +371,8 @@ async def test_standup_respects_budget_and_pause(world, monkeypatch, setup, reas
         monkeypatch.setattr(settings, "desk_system_wakes_per_day", 0)
     elif setup == "budget":
         world.add_job(status="completed", payload=PM_PAYLOAD, cost_usd_list=41.0,
-                      created_at=now - timedelta(days=1))
-    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+                      created_at=now - timedelta(days=1), completed_at=now - timedelta(days=1))
+    out = await _collect_tick(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
     assert out["standups"] == [] and out["held"] == {"atlas": reason}
     assert [j for j in _pm_jobs(world) if j.payload["desk"]["mode"] == "standup"] == []
 
@@ -279,7 +382,7 @@ async def test_no_standup_while_a_pm_job_is_in_flight(world):
     now = _now()
     await _briefed_desk_with_activity(world, state, now)
     world.add_job(status="running", payload=PM_PAYLOAD)
-    out = await tick.tick_once(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    out = await _collect_tick(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
     assert out["standups"] == []
 
 
@@ -312,6 +415,49 @@ async def test_manager_timestamps_follow_completed_jobs(world):
     assert manager.last_intake_at == done_at
     assert world.event_names("atlas").count("pm_job_seen") == 4
     assert intake.id in {e.job_id for e in world.events if e.event == "pm_job_seen"}
+
+
+async def test_a_failed_intake_or_standup_is_said_in_the_chat(world):
+    # Review finding I2: desk jobs send no Telegram card, so a briefing that
+    # died must be visible where the owner started it.
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    world.add_job(status="failed", completed_at=now, error_message="error_max_turns: 150",
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "intake"}})
+    await tick.tick_once(now, state)
+    line = world.messages[-1]
+    assert line.author == "system" and line.desk_id == "atlas"
+    assert line.body == ("Ledger's briefing did not finish: error_max_turns: 150. "
+                         "The session is in the activity feed below.")
+    assert line.job_id is not None
+
+    world.add_job(status="failed", completed_at=now, error_message=None,
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    await tick.tick_once(now, state)
+    assert world.messages[-1].body == (
+        "Ledger's daily check did not finish: no error was recorded. "
+        "The session is in the activity feed below.")
+
+    # a failed reply is covered by the re-wake and its own "did not answer" line
+    count = len(world.messages)
+    world.add_job(status="failed", completed_at=now, payload=PM_PAYLOAD)
+    await tick.tick_once(now, state)
+    assert len(world.messages) == count
+    await tick.tick_once(now, state)                      # said once per job
+    assert len(world.messages) == count
+
+
+async def test_a_forged_desk_job_is_not_followed_by_the_tick(world):
+    # Review finding C1: same kind and payload, but not created by the Desk.
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    manager = await world.current_manager("atlas")
+    world.add_job(status="completed", completed_at=now, created_by="dispatch-mcp", payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "intake"}})
+    out = await tick.tick_once(now, state)
+    assert out["seen_jobs"] == 0 and manager.last_intake_at is None
 
 
 # ── the loop ────────────────────────────────────────────────────────────────
@@ -362,6 +508,60 @@ def _runner_job(payload) -> SimpleNamespace:
         origin_ref="desk", origin_thread=None, result=None, terminal_reason="api_error",
         model_served=None, resolved_provider="anthropic", resolved_model="claude-opus-5",
         num_turns=3, started_at=None, completed_at=None)
+
+
+async def test_a_forged_desk_payload_is_escalated_and_carded_like_any_job(monkeypatch):
+    # Review finding C1: a `desk` payload on a job the Desk did not create must
+    # not switch off escalation or the Telegram failure card.
+    from src.runner import main as runner_main
+
+    job = _runner_job(PM_PAYLOAD)
+    job.created_by = "dispatch-mcp"
+    job.kind = job.resolved_skill = "atlas-build"
+    audits, sent = [], []
+    monkeypatch.setattr(runner_main.audit_log, "append",
+                        lambda job_id, kind, **kw: audits.append(kind))
+    monkeypatch.setattr(runner_main.audit_log, "read", lambda *a, **k: [])
+
+    async def spawned(*a, **k):
+        audits.append("enqueued")
+        return SimpleNamespace(id=uuid.uuid4())
+
+    class _Scope:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def execute(self, *a, **k):
+            return None
+
+    monkeypatch.setattr(runner_main, "enqueue_job", spawned)
+    monkeypatch.setattr(runner_main, "session_scope", lambda: _Scope())
+    await runner_main._maybe_escalate(job)
+    assert "escalation_skipped" not in audits and "enqueued" in audits
+
+    class _DB:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, model, key):
+            return job
+
+    async def record(notice):
+        sent.append(notice)
+
+    monkeypatch.setattr(runner_main, "async_session", _DB())
+    monkeypatch.setattr(runner_main, "enqueue_notice", record)
+    await runner_main._enqueue_job_notice(job.id, "failed")
+    assert len(sent) == 1 and sent[0].notice_kind == "job_failed"
 
 
 async def test_desk_job_is_not_escalated(monkeypatch):
@@ -422,4 +622,4 @@ def test_runner_starts_the_desk_loop_and_skips_learning_for_desk_jobs():
     src = inspect.getsource(runner_main)
     gate = src.index("is_escalation = bool((job.payload or {}).get(\"escalated_from\"))")
     call = src.index("await maybe_extract_learning(", gate)
-    assert "is_desk_job(job.payload)" in src[gate:call]
+    assert "is_desk_job(job.payload, job.created_by)" in src[gate:call]

@@ -101,7 +101,9 @@ def pick_repo_path(repo: RepoSpec) -> Path | None:
 
 
 def _git_env() -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TMPDIR")}
+    # Only what git and its credential helpers need — never the runner's secrets.
+    keep = ("PATH", "HOME", "LANG", "TMPDIR", "SSH_AUTH_SOCK")
+    env = {k: v for k, v in os.environ.items() if k in keep}
     env.setdefault("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
     env["GIT_TERMINAL_PROMPT"] = "0"       # never block on a credential prompt
     return env

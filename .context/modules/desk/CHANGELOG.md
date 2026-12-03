@@ -2,6 +2,24 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Review fix pass (independent whole-branch review: "LGTM with fixes")
+
+**Agent task**: Project Desk phase 1, Task 13 — the final review's Critical and Important findings, fixed test-first in one pass.
+**Files changed** (finding → fix):
+- **C1, a `desk` payload could be forged through the dispatch tool** → `rules.is_desk_job(payload, created_by)` requires `created_by == "desk"`; used by `tools.context_from_job`, `tools.job_desk`, `store.pm_jobs_in_flight` / `latest_pm_jobs` / `desk_overhead_usd`, the tick and the three `main.py` hooks. `runner/mcp_dispatch.py` refuses `kind="pm"` and strips `desk` from payloads.
+- **I1, `upsert_item` bypassed the card rules** → an upsert that lands on an open card goes through `tools._update_existing`: kind cannot change, the owner's words and `source` are kept, closing an owner action needs evidence, a rename returns `replaced_title`. `update_item` refuses a `body` change on an owner-sourced card. New `store.open_item_by_source`.
+- **I2, a failed briefing was invisible and likely** → `skills/pm` `max_turns` 150, intake writes as it goes; the tick posts "`<name>`'s briefing did not finish: …" in the chat when an intake or standup job fails.
+- **I3, a `pm` row left `queued` when the Redis push failed** → `actions.enqueue_pm` cancels the row and raises `WakeFailed`; an owner message is still saved and re-woken by the tick.
+- **I4, the collector could stall the tick** → collection is a background task (`TickState.collect_task`); steps are isolated (`errors` in the summary); `collector_problem` events of the last 24 h are shown on the project screen (`store.list_events`, `views._collector_problems`).
+- **I5, the check note's age reset on every touch** → `rules.check_note` ages from `created_at` ("asked 9 d ago, planned…").
+- **I6, a job queued for days was never seen** → `store.latest_pm_jobs` filters on `completed_at`.
+- Re-graded up from minor: every Desk POST requires JSON (cross-site guard, 415); an over-long step is refused instead of cut; an owner action needs `unblocks` and `effort` too (spec §5.9); the kill switch also stops PM tools; the skill says what it reads is data, not instructions, and answers `unanswered` in every mode; a card-click note cannot become a request; the production checkout is read, never fetched; the fleet strip says "list-equivalent" in view.
+- Tests: `tests/test_desk_*.py` (+~40), `tests/test_mcp_tools.py`; the API fixtures no longer depend on `WEB_AUTH_TOKEN` being empty or on Desk settings being at their defaults (the deploy gate runs with production's `.env`).
+
+**Why**: see the finding list. C1 mattered most: without it any dispatch-capable session that had read hostile text could post in the owner's chat as a manager.
+
+**Side effects**: `rules.is_desk_job` takes two arguments. A `pm` job enqueued by anything but `desk/actions.py` runs with no desk tools and is escalated like any other job. Deferred minors are listed in the phase 1 plan's "As built" section.
+
 ## 2026-12-02 — Module docs, system map, troubleshooting
 
 **Agent task**: Project Desk phase 1, Task 12.

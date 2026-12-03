@@ -145,6 +145,19 @@ def test_desk_for_job(kind, slug, expected):
 
 
 def test_settings_defaults():
-    assert settings.desk_enabled is True
-    assert settings.desk_weekly_budget_usd == 40.0
-    assert settings.desk_system_wakes_per_day == 6
+    # The DECLARED defaults, not the live values: the deploy gate runs with
+    # production's .env exported, where the owner may have flipped the kill
+    # switch or changed the budget.
+    from src.config import Settings
+    fields = Settings.model_fields
+    assert fields["desk_enabled"].default is True
+    assert fields["desk_weekly_budget_usd"].default == 40.0
+    assert fields["desk_system_wakes_per_day"].default == 6
+
+
+def test_the_production_checkout_is_never_fetched_by_the_collector():
+    # Review finding m16: `{server_root}` is the live production checkout; the
+    # deploy path owns its refs. Project clones are fetched; this one is read.
+    desks = load_desks(REPO / "desk.yml")
+    assert [r.fetch for r in desks["platform"].repos] == [False]
+    assert all(r.fetch for r in desks["atlas"].repos)

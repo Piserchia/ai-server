@@ -79,7 +79,7 @@ Four async tasks running in one process:
 ### Project Desk hooks (2026-12-02)
 
 - `main()` runs FIVE supervised tasks: job loop, scheduler loop, cancel listener, event loop and `src.desk.tick.desk_loop`. The desk loop catches its own errors and idles when the `desk_*` tables are missing; like the others, if it ever returned while `_shutdown` is unset the runner would restart.
-- A job whose payload carries a `desk` mapping (`src.desk.rules.is_desk_job`) is a Project Desk job. For such a job `_maybe_escalate` returns at once (audit `escalation_skipped reason="desk job"`), `_enqueue_job_notice` writes no outbox row, and the learning extractor is skipped. The Desk retries and reports its own jobs (`.context/modules/desk/CONTEXT.md`).
+- A job the Desk itself created (`created_by="desk"`) whose payload carries a `desk` mapping (`src.desk.rules.is_desk_job(payload, created_by)`) is a Project Desk job. The payload alone is not enough — `mcp_dispatch` refuses `kind="pm"` and strips a `desk` payload key, and a forged one is treated as an ordinary job. For such a job `_maybe_escalate` returns at once (audit `escalation_skipped reason="desk job"`), `_enqueue_job_notice` writes no outbox row, and the learning extractor is skipped. The Desk retries and reports its own jobs (`.context/modules/desk/CONTEXT.md`).
 - `session._build_options` injects the `desk` MCP server for skills tagged `needs-desk-mcp` and adds `mcp_desk.TOOL_NAMES` to `allowed_tools`.
 
 ## Dependencies

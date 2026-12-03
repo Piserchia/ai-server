@@ -6,17 +6,22 @@ A fifth async task in the runner. Once a minute, with NO model call:
 
 1. first run only: hire a manager for every desk that has none, seed the
    launch cards;
-2. every ten minutes: read git history into the ledger (`collector`);
+2. every ten minutes: start reading git history into the ledger
+   (`collector`) as a BACKGROUND task — a slow or dead network makes git wait
+   out its timeouts, and nothing below waits with it;
 3. note which `pm` jobs finished since last time (a manager's
-   `last_intake_at` / `last_standup_at` / `failed_streak` follow its jobs);
+   `last_intake_at` / `last_standup_at` / `failed_streak` follow its jobs),
+   and say in the chat when a briefing or daily check died;
 4. write, in words, the answer to "delivered? if not, why?" on every open
    request;
 5. re-wake a manager whose owner message has gone unanswered (the job was
    lost, or died) — three times, then say so in the chat and stop;
-6. after each collection: wake a manager for one standup when something
-   happened on its desk since the last one, at most once in twenty hours,
-   and only when the Claude window, the queue, the daily cap and the weekly
-   budget allow.
+6. when a collection has just finished: wake a manager for one standup when
+   something happened on its desk since the last one, at most once in twenty
+   hours, and only when the Claude window, the queue, the daily cap and the
+   weekly budget allow.
+
+Each step is on its own: one that fails is logged and the others still run.
 
 The only thing here that costs anything is a wake, and every wake is one
 ordinary queued job. Kill switch: `DESK_ENABLED=0`.
@@ -53,11 +58,15 @@ STANDUP_EVERY_H = 20
 _JOB_LOOKBACK = timedelta(days=3)
 
 
+_FAILED_WORDS = {"intake": "briefing", "standup": "daily check"}
+
+
 @dataclass
 class TickState:
     last_collect: datetime | None = None
     started: bool = False
     ledger_down_logged: bool = False
+    collect_task: asyncio.Task | None = None      # the collection in flight, if any
 
 
 def _aware(value: datetime) -> datetime:
@@ -105,6 +114,15 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
             else:
                 manager.failed_streak = int(manager.failed_streak or 0) + 1
                 fields = {"failed_streak": manager.failed_streak}
+                if mode in _FAILED_WORDS:
+                    # No Telegram card is sent for a desk job, so a briefing
+                    # that died has to be said where the owner started it. (A
+                    # failed reply is covered by the re-wake below.)
+                    error = rules.clip(job.error_message, 200) or "no error was recorded"
+                    await store.add_message(
+                        desk_id, "system",
+                        f"{manager.name}'s {_FAILED_WORDS[mode]} did not finish: {error}. "
+                        f"The session is in the activity feed below.", job_id=job.id)
             for key, value in fields.items():
                 setattr(manager, key, value)
             await store.update_manager(manager.id, **fields)
@@ -159,8 +177,11 @@ async def _rewake_unanswered(managers: dict[str, Any],
             gave_up.append(desk_id)
         retry = [m for m in messages if m.wake_attempts < MAX_REWAKES]
         if retry:
-            job = await actions.enqueue_pm(desk_id, "respond", source="owner",
-                                           note=retry[0].body, front=True)
+            try:
+                job = await actions.enqueue_pm(desk_id, "respond", source="owner",
+                                               note=retry[0].body, front=True)
+            except actions.WakeFailed:
+                continue                          # queue unreachable: next tick
             if job is not None:
                 await store.bump_wake_attempts([m.id for m in retry])
                 rewoken.append(desk_id)
@@ -179,7 +200,7 @@ async def _wake_standups(desks: dict[str, Any], managers: dict[str, Any],
 
     newest_job: dict[str, datetime] = {}
     for job in await store.recent_jobs(now - timedelta(hours=48)):
-        if rules.is_desk_job(job.payload):
+        if rules.is_desk_job(job.payload, job.created_by):
             continue                              # the office's own jobs are not activity
         desk_id = job_desk(job, desks)
         when = _aware(job.created_at)
@@ -223,34 +244,80 @@ async def _wake_standups(desks: dict[str, Any], managers: dict[str, Any],
 # ── One tick ────────────────────────────────────────────────────────────────
 
 
+def _harvest_collection(state: TickState) -> dict[str, int] | None:
+    """The result of a background collection that has finished, else None.
+    A failed one is logged and forgotten; the next is started on schedule."""
+    task = state.collect_task
+    if task is None or not task.done():
+        return None
+    state.collect_task = None
+    if task.cancelled():
+        return None
+    exc = task.exception()
+    if exc is None:
+        return task.result()
+    if isinstance(exc, LedgerUnavailable):
+        raise exc
+    logger.error("desk collector failed (non-fatal)", exc_info=exc)
+    return None
+
+
 async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     """One pass. Returns a small summary (for logs and tests). Raises
-    `LedgerUnavailable` when the tables are missing; the loop handles it."""
+    `LedgerUnavailable` when the tables are missing; the loop handles it. Any
+    other failure is contained to the step it happened in (`errors`)."""
     if not settings.desk_enabled:
         return {"disabled": True}
     desks = load_desks()
     summary: dict[str, Any] = {"hired": [], "seeded": 0, "collected": None, "seen_jobs": 0,
                                "notes": 0, "rewoken": [], "gave_up": [], "standups": [],
                                "held": {}}
+    errors: list[str] = []
+
+    async def step(name: str, work) -> Any:
+        try:
+            return await work()
+        except LedgerUnavailable:
+            raise
+        except Exception as exc:
+            logger.exception("desk tick step failed: %s", name)
+            errors.append(f"{name}: {type(exc).__name__}")
+            return None
 
     if not state.started:
-        summary["hired"] = await actions.ensure_managers(desks)
-        summary["seeded"] = await actions.ensure_seed_cards(desks)
-        state.started = True
+        async def first_run() -> None:
+            summary["hired"] = await actions.ensure_managers(desks)
+            summary["seeded"] = await actions.ensure_seed_cards(desks)
+            state.started = True
+        await step("first run", first_run)
 
-    collected = False
-    if state.last_collect is None or \
-            (now - state.last_collect).total_seconds() >= COLLECT_EVERY_S:
-        summary["collected"] = await collector.collect_once(desks)
+    # Git history: harvest a finished collection, start the next when due.
+    # Never awaited here — see the module docstring.
+    collected = _harvest_collection(state)
+    summary["collected"] = collected
+    due = state.last_collect is None or \
+        (now - state.last_collect).total_seconds() >= COLLECT_EVERY_S
+    if state.collect_task is None and due:
+        state.collect_task = asyncio.create_task(
+            collector.collect_once(desks), name="desk_collect")
         state.last_collect = now
-        collected = True
 
-    managers = {m.desk_id: m for m in await store.list_managers()}
-    summary["seen_jobs"] = await _note_finished_pm_jobs(managers, now)
-    summary["notes"] = await _write_check_notes(managers, now)
-    summary["rewoken"], summary["gave_up"] = await _rewake_unanswered(managers, now)
-    if collected:
-        summary["standups"], summary["held"] = await _wake_standups(desks, managers, now)
+    listed = await step("managers", store.list_managers)
+    if listed is not None:
+        managers = {m.desk_id: m for m in listed}
+        seen = await step("pm jobs", lambda: _note_finished_pm_jobs(managers, now))
+        summary["seen_jobs"] = seen or 0
+        notes = await step("check notes", lambda: _write_check_notes(managers, now))
+        summary["notes"] = notes or 0
+        woke = await step("re-wake", lambda: _rewake_unanswered(managers, now))
+        if woke is not None:
+            summary["rewoken"], summary["gave_up"] = woke
+        if collected is not None:
+            stood = await step("standups", lambda: _wake_standups(desks, managers, now))
+            if stood is not None:
+                summary["standups"], summary["held"] = stood
+    if errors:
+        summary["errors"] = errors
     return summary
 
 
@@ -280,3 +347,5 @@ async def desk_loop(shutdown: asyncio.Event) -> None:
             break                                  # shutdown signaled
         except asyncio.TimeoutError:
             pass                                   # next tick
+    if state.collect_task is not None and not state.collect_task.done():
+        state.collect_task.cancel()                # git in flight ends on its own timeout

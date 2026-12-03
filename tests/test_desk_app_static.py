@@ -82,6 +82,8 @@ def test_copy_never_says_spent():
         text = path.read_text().lower()
         assert "spent" not in text and "billed" not in text, path.relative_to(REPO)
     assert "list-equivalent" in (APP / "views" / "home.js").read_text()
+    # the fleet strip shows a dollar figure on every screen: it must say what it is
+    assert "this week, list-equivalent" in (APP / "app.js").read_text()
 
 
 def test_requests_stay_on_the_desk_and_jobs_api():

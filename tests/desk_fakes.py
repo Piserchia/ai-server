@@ -44,6 +44,9 @@ class FakeSession:
             row.created_at = _now()
         self._store.jobs.append(row)
 
+    async def get(self, model, key):
+        return next((j for j in self._store.jobs if j.id == key), None)
+
     async def commit(self) -> None:
         return None
 
@@ -99,6 +102,12 @@ class FakeStore:
         self._check()
         return sum(1 for e in self.events
                    if e.desk_id == desk_id and e.event == event and e.created_at >= since)
+
+    async def list_events(self, desk_id, event, since, limit=20):
+        self._check()
+        rows = [e for e in self.events
+                if e.desk_id == desk_id and e.event == event and e.created_at >= since]
+        return sorted(rows, key=lambda e: e.created_at, reverse=True)[:limit]
 
     async def event_job_ids(self, desk_id, event, since) -> set:
         self._check()
@@ -158,11 +167,15 @@ class FakeStore:
         self.items.append(item)
         return item
 
+    async def open_item_by_source(self, desk_id, source_ref):
+        self._check()
+        return next((i for i in self.items if source_ref and i.desk_id == desk_id
+                     and i.source_ref == source_ref and rules.is_open(i.status)), None)
+
     async def upsert_item_by_source(self, desk_id, kind, fields, *, created_by):
         self._check()
         ref = fields.get("source_ref")
-        existing = next((i for i in self.items if ref and i.desk_id == desk_id
-                         and i.source_ref == ref and rules.is_open(i.status)), None)
+        existing = await self.open_item_by_source(desk_id, ref)
         if existing is None:
             return await self.create_item(desk_id, kind, fields, created_by=created_by), True
         return await self.update_item(existing.id, fields, touch_as_of=True), False
@@ -303,8 +316,9 @@ class FakeStore:
     # ── jobs ────────────────────────────────────────────────────────────────
     @staticmethod
     def _desk_of(job) -> str | None:
-        desk = (job.payload or {}).get("desk")
-        return desk.get("desk_id") if isinstance(desk, dict) else None
+        if not rules.is_desk_job(job.payload, getattr(job, "created_by", None)):
+            return None
+        return job.payload["desk"].get("desk_id")
 
     async def recent_jobs(self, since, limit=500):
         self._check()
@@ -319,14 +333,16 @@ class FakeStore:
     async def latest_pm_jobs(self, desk_id, since):
         self._check()
         rows = [j for j in self.jobs if j.kind in rules.DESK_KINDS
-                and j.status in ("completed", "failed") and j.created_at >= since
+                and j.status in ("completed", "failed")
+                and j.completed_at is not None and j.completed_at >= since
                 and self._desk_of(j) == desk_id]
         return sorted(rows, key=lambda j: (j.completed_at or j.created_at, j.created_at))
 
     async def desk_overhead_usd(self, since) -> float:
         self._check()
         return float(sum((j.cost_usd_list or 0) for j in self.jobs
-                         if j.kind in rules.DESK_KINDS and j.created_at >= since))
+                         if j.kind in rules.DESK_KINDS and j.created_at >= since
+                         and getattr(j, "created_by", None) == rules.DESK_CREATED_BY))
 
     # ── roll-ups ────────────────────────────────────────────────────────────
     async def counts_by_desk(self, since):

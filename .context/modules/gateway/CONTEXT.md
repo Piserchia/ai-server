@@ -93,7 +93,7 @@ the single enqueue/cancel/lookup helper.
 - `GET /api/desk/deliveries?desk=&days=`.
 - `GET /desk`, `GET /desk/{path}` — files from `<server_root>/desk_app/` (`.html .js .css .svg .png .ico .woff2` only; no dot-files; nothing that resolves outside the directory); `Cache-Control: no-cache`.
 
-Every route depends on `desk_api.require_owner`, which calls the unchanged `web._check_auth` (tests override `desk_api.require_owner`). Errors carry a sentence in `detail`: 400 refused, 404 unknown desk or card, 409 when `DESK_ENABLED=0` (POST only), 503 when the `desk_*` tables are missing. The web process still reads no repository and runs no model.
+Every route depends on `desk_api.require_owner`, which calls the unchanged `web._check_auth` (tests override `desk_api.require_owner`). Errors carry a sentence in `detail`: 400 refused, 404 unknown desk or card, 409 when `DESK_ENABLED=0` (POST only), 415 for a POST that is not `application/json` (the cross-site request guard — a browser cannot send JSON cross-site with the cached login), 503 when the `desk_*` tables are missing. The web process still reads no repository and runs no model.
 
 ## Flag parsing
 

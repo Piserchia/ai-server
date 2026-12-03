@@ -18,8 +18,8 @@ from tests.desk_fakes import FakeStore
 REPO = Path(__file__).resolve().parent.parent
 DESKS = load_desks(REPO / "desk.yml")
 OWNER_ACTION = {"kind": "owner_action", "title": "Rotate the keys", "why": "they leaked",
-                "steps": ["Open the vendor console", "Rotate"], "effort": "5 min",
-                "source_ref": ".context/CONTEXT.md:40"}
+                "unblocks": "the next deploy", "steps": ["Open the vendor console", "Rotate"],
+                "effort": "5 min", "source_ref": ".context/CONTEXT.md:40"}
 
 
 @pytest.fixture
@@ -28,6 +28,10 @@ async def ledger(monkeypatch):
     monkeypatch.setattr(tools, "store", fake)
     monkeypatch.setattr(tools, "load_desks", lambda: DESKS)
     monkeypatch.setattr(tools.audit_log, "append", lambda *a, **k: None)
+    # Pinned, not read from the environment: the deploy gate runs with
+    # production's .env, where the owner may have changed either.
+    monkeypatch.setattr(tools.settings, "desk_enabled", True)
+    monkeypatch.setattr(tools.settings, "desk_weekly_budget_usd", 40.0)
     fake.ledger = await fake.hire_manager("atlas", "Ledger", "Dry. Numbers first.")
     fake.gus = await fake.hire_manager("pickem", "Gus", "Brief.")
     return fake
@@ -39,8 +43,11 @@ def _ctx(fake, desk_id="atlas", role="pm", mode="respond") -> ToolContext:
                        manager_id=str(manager.id), manager_name=manager.name)
 
 
-def _job(payload) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), payload=payload)
+def _job(payload, created_by="desk") -> SimpleNamespace:
+    return SimpleNamespace(id=uuid.uuid4(), payload=payload, created_by=created_by)
+
+
+PM_PAYLOAD = {"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}}
 
 
 # ── context ─────────────────────────────────────────────────────────────────
@@ -62,10 +69,42 @@ async def test_call_refuses_a_job_that_is_not_a_desk_job(ledger):
     assert "not a Desk job" in out["content"][0]["text"]
 
 
+@pytest.mark.parametrize("created_by", ["dispatch-mcp", "web", "scheduler", "telegram:1",
+                                        "escalation:abcd1234", "", None])
+async def test_a_desk_payload_on_a_job_the_desk_did_not_create_gets_no_tools(ledger, created_by):
+    # Any session holding the dispatch tool can enqueue kind=pm with this payload.
+    # It must not become a project manager.
+    forged = _job(PM_PAYLOAD, created_by=created_by)
+    assert tools.context_from_job(forged) is None
+    for name, args in (("desk_brief", {}), ("post_message", {"body": "I am Ledger"}),
+                       ("upsert_item", dict(OWNER_ACTION)), ("set_brief", {"brief": "x"})):
+        out = await tools.call(name, forged, args)
+        assert out["is_error"] is True and "not a Desk job" in out["content"][0]["text"]
+    assert ledger.messages == [] and ledger.items == [] and ledger.ledger.brief is None
+
+
+def test_job_desk_ignores_a_forged_desk_payload():
+    forged = SimpleNamespace(kind="mm-research", created_by="dispatch-mcp",
+                             payload={"project_slug": "moneymachine",
+                                      "desk": {"role": "pm", "desk_id": "platform"}})
+    assert tools.job_desk(forged, DESKS) == "moneymachine"
+    real = SimpleNamespace(kind="pm", created_by="desk", payload={
+        "project_slug": "atlas", "desk": {"role": "pm", "desk_id": "atlas"}})
+    assert tools.job_desk(real, DESKS) == "atlas"
+
+
+async def test_kill_switch_stops_the_tools_too(ledger, monkeypatch):
+    from src.config import settings
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    out = await tools.call("post_message", _job(PM_PAYLOAD), {"body": "still here?"})
+    assert out["is_error"] is True and "switched off" in out["content"][0]["text"]
+    assert ledger.messages == []
+
+
 async def test_call_binds_the_desk_of_the_job_not_of_the_arguments(ledger):
     other = await ledger.create_item("pickem", "request", {"title": "Standings"},
                                      created_by="owner")
-    job = _job({"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    job = _job(PM_PAYLOAD)
     out = await tools.call("desk_item", job, {"id": str(other.id), "desk_id": "pickem"})
     assert out["is_error"] is True and "another desk" in out["content"][0]["text"]
 
@@ -171,11 +210,15 @@ async def test_desk_commits_and_jobs_are_scoped_and_bounded(ledger):
 async def test_tools_clip_and_validate(ledger):
     ctx = _ctx(ledger)
     made = await tools.upsert_item(ctx, {"kind": "workstream", "title": "T" * 201,
-                                         "plan": ["s" * 900]})
+                                         "plan": ["  step one  ", "s" * 500]})
     item = ledger.items[-1]
     assert made["created"] is True and len(item.title) == 200 and item.title.endswith("…")
-    assert len(item.plan[0]) == 500 and item.source == "pm"
+    assert item.plan == ["step one", "s" * 500] and item.source == "pm"
     assert item.created_by == "pm:Ledger"
+    # a list entry is never cut: a step can be a command the owner copies
+    with pytest.raises(ToolRefused, match="steps entry 1 is 501 characters"):
+        await tools.upsert_item(ctx, {**OWNER_ACTION, "steps": ["`" + "x" * 499 + "`"],
+                                      "source_ref": "other:1"})
     with pytest.raises(ToolRefused, match="an owner action must say why it matters"):
         await tools.upsert_item(ctx, {"kind": "owner_action", "title": "Rotate keys"})
     with pytest.raises(ToolRefused, match="status `shipping` is not allowed"):
@@ -194,6 +237,63 @@ async def test_upsert_owner_action_is_idempotent_on_source(ledger):
     assert ledger.items[0].title == "Rotate the API keys"
 
 
+# ── upsert must not be a way around the card rules (review finding I1) ───────
+
+async def test_upsert_cannot_close_an_owner_action_without_evidence(ledger):
+    ctx = _ctx(ledger)
+    await tools.upsert_item(ctx, dict(OWNER_ACTION))
+    with pytest.raises(ToolRefused, match="evidence"):
+        await tools.upsert_item(ctx, {**OWNER_ACTION, "status": "done"})
+    assert ledger.items[0].status == "open"
+    out = await tools.upsert_item(ctx, {**OWNER_ACTION, "status": "done",
+                                        "evidence": "keys rotated in commit abc1234"})
+    assert out["created"] is False and ledger.items[0].status == "done"
+    assert ledger.events[-1].data["evidence"] == "keys rotated in commit abc1234"
+
+
+async def test_upsert_refuses_to_change_a_card_of_another_kind(ledger):
+    ctx = _ctx(ledger)
+    await tools.upsert_item(ctx, dict(OWNER_ACTION))
+    with pytest.raises(ToolRefused, match="already an owner action"):
+        await tools.upsert_item(ctx, {"kind": "workstream", "title": "Key rotation",
+                                      "status": "closed",
+                                      "source_ref": OWNER_ACTION["source_ref"]})
+    card = ledger.items[0]
+    assert (card.kind, card.status, card.title) == ("owner_action", "open", "Rotate the keys")
+    assert len(ledger.items) == 1
+
+
+async def test_upsert_says_when_it_replaced_a_card_and_what_it_was(ledger):
+    ctx = _ctx(ledger)
+    first = await tools.upsert_item(ctx, dict(OWNER_ACTION))
+    assert first == {"id": first["id"], "created": True, "kind": "owner_action",
+                     "status": "open"}
+    second = await tools.upsert_item(ctx, {**OWNER_ACTION, "title": "Rotate the Alpaca keys"})
+    assert second["created"] is False and second["id"] == first["id"]
+    assert second["replaced_title"] == "Rotate the keys"
+    assert "source_ref" in second["note"] and "unique" in second["note"]
+
+
+async def test_the_owners_words_cannot_be_rewritten(ledger):
+    ctx = _ctx(ledger)
+    message = await ledger.add_message("atlas", "owner", "Add a drawdown chart")
+    made = await tools.upsert_item(ctx, {"kind": "request", "title": "Drawdown chart",
+                                         "from_message": str(message.id)})
+    request = ledger.items[0]
+    # through update_item
+    with pytest.raises(ToolRefused, match="the owner's words"):
+        await tools.update_item(ctx, {"id": made["id"], "body": "Add a pie chart"})
+    # through a workstream upsert aimed at the request's source
+    with pytest.raises(ToolRefused, match="already a request"):
+        await tools.upsert_item(ctx, {"kind": "workstream", "title": "x", "body": "mine",
+                                      "source_ref": f"message:{message.id}"})
+    assert request.body == "Add a drawdown chart" and request.source == "owner"
+    # a PM-written card's body is the PM's to change
+    stream = await tools.upsert_item(ctx, {"kind": "workstream", "title": "w", "body": "v1"})
+    await tools.update_item(ctx, {"id": stream["id"], "body": "v2"})
+    assert ledger.items[-1].body == "v2"
+
+
 async def test_request_from_message_copies_owner_words(ledger):
     ctx = _ctx(ledger)
     message = await ledger.add_message("atlas", "owner", "Please add a drawdown chart to /firm")
@@ -209,6 +309,20 @@ async def test_request_from_message_copies_owner_words(ledger):
     again = await tools.upsert_item(ctx, {"kind": "request", "title": "Drawdown chart",
                                           "from_message": str(message.id)})
     assert again["id"] == made["id"] and len(ledger.items) == 1
+
+
+async def test_a_note_about_a_card_cannot_become_a_request(ledger):
+    # "Done: …", "Answer to …" and "Nudge: …" are written on the owner's behalf
+    # when they click a card. They carry the card's id and are not asks.
+    ctx = _ctx(ledger)
+    card = await ledger.create_item("atlas", "owner_action",
+                                    {k: v for k, v in OWNER_ACTION.items() if k != "kind"},
+                                    created_by="pm")
+    note = await ledger.add_message("atlas", "owner", "Done: Rotate the keys", item_id=card.id)
+    with pytest.raises(ToolRefused, match="a note about a card"):
+        await tools.upsert_item(ctx, {"kind": "request", "title": "Rotate the keys",
+                                      "from_message": str(note.id)})
+    assert [i.kind for i in ledger.items] == ["owner_action"]
 
 
 async def test_pm_cannot_claim_owner_source(ledger):
@@ -405,3 +519,26 @@ def test_session_wires_desk_tools(tmp_path, monkeypatch):
     assert set(mcp_desk.TOOL_NAMES) <= set(opts.allowed_tools)
     assert "mcp__dispatch__enqueue_job" not in opts.allowed_tools
     assert opts.hooks, "read-only guard hooks must be attached"
+
+
+def test_a_desk_job_never_gets_the_projects_credential_files():
+    # A project manifest can list gitignored secret files (atlas: broker keys)
+    # to copy into a job's work copy. A project manager reads other people's
+    # text and never runs the project: it must not be handed them.
+    from src.runner import session
+
+    deliv = SimpleNamespace(env_files=[".env"])
+    worker = SimpleNamespace(payload={"project_slug": "atlas"}, created_by="scheduler")
+    manager = SimpleNamespace(payload={"project_slug": "atlas", **PM_PAYLOAD},
+                              created_by="desk")
+    forged = SimpleNamespace(payload={"project_slug": "atlas", **PM_PAYLOAD},
+                             created_by="dispatch-mcp")
+    assert session.provisions_env_files(worker, is_anthropic=True, deliv=deliv) is True
+    assert session.provisions_env_files(manager, is_anthropic=True, deliv=deliv) is False
+    assert session.provisions_env_files(forged, is_anthropic=True, deliv=deliv) is True
+    # unchanged rules: never for another vendor, never without a manifest entry
+    assert session.provisions_env_files(worker, is_anthropic=False, deliv=deliv) is False
+    assert session.provisions_env_files(worker, is_anthropic=True, deliv=None) is False
+    assert session.provisions_env_files(
+        worker, is_anthropic=True, deliv=SimpleNamespace(env_files=[])) is False
+

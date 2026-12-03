@@ -11,6 +11,7 @@ Errors are sentences the app shows as they are:
 - 400 — the action cannot be done (`ActionRefused`)
 - 404 — no such desk or card
 - 409 — the Desk is switched off (`DESK_ENABLED=0`); reads still work
+- 415 — a POST that is not `application/json` (the cross-site request guard)
 - 503 — the desk tables are missing (migration 009 has not run)
 """
 
@@ -67,6 +68,20 @@ def require_owner(
 def require_enabled() -> None:
     if not settings.desk_enabled:
         raise HTTPException(status_code=409, detail=_DISABLED)
+
+
+def require_json(request: Request) -> None:
+    """Every Desk POST must be `application/json`, including the one with no
+    fields. A page on another site can make a browser send a form or
+    text/plain POST carrying the cached dashboard login; it cannot send JSON
+    without a preflight this server never answers. So this is the Desk's
+    cross-site request guard."""
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        raise HTTPException(status_code=415, detail="Send JSON.")
+
+
+_WRITE = [Depends(require_json), Depends(require_enabled)]
 
 
 router = APIRouter(dependencies=[Depends(require_owner)])
@@ -154,6 +169,8 @@ async def project(desk_id: str) -> dict:
         messages=await store.list_messages(desk_id, limit=100),
         commits=await store.list_commits(desk_id, since=now - timedelta(days=30), limit=30),
         jobs=[j for j in recent if job_desk(j, desks) == desk_id][:30],
+        problems=await store.list_events(
+            desk_id, "collector_problem", now - timedelta(hours=24), limit=20),
         pm_busy=bool(await store.pm_jobs_in_flight(desk_id)),
         now=now,
     )
@@ -209,8 +226,7 @@ class ActionIn(BaseModel):
     days: int | None = None
 
 
-@router.post("/api/desk/projects/{desk_id}/messages",
-             dependencies=[Depends(require_enabled)])
+@router.post("/api/desk/projects/{desk_id}/messages", dependencies=_WRITE)
 @_guard
 async def post_message(desk_id: str, req: MessageIn) -> dict:
     message = await actions.post_owner_message(desk_id, req.body)
@@ -218,8 +234,7 @@ async def post_message(desk_id: str, req: MessageIn) -> dict:
             "pm_busy": bool(await store.pm_jobs_in_flight(desk_id))}
 
 
-@router.post("/api/desk/projects/{desk_id}/manager/intake",
-             dependencies=[Depends(require_enabled)])
+@router.post("/api/desk/projects/{desk_id}/manager/intake", dependencies=_WRITE)
 @_guard
 async def intake(desk_id: str) -> dict:
     job = await actions.request_intake(desk_id)
@@ -229,7 +244,7 @@ async def intake(desk_id: str) -> dict:
     return {"job_id": str(job.id), "manager": manager.name if manager else None}
 
 
-@router.post("/api/desk/items/{item_id}/actions", dependencies=[Depends(require_enabled)])
+@router.post("/api/desk/items/{item_id}/actions", dependencies=_WRITE)
 @_guard
 async def item_action(item_id: str, req: ActionIn) -> dict:
     row = await actions.item_action(item_id, req.action, answer=req.answer, days=req.days)

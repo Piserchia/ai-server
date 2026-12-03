@@ -21,6 +21,10 @@ from typing import Any
 # Job kinds whose cost is the project office's own overhead (PM sessions now;
 # evaluators join in Phase 2). Worker jobs are requested work, not overhead.
 DESK_KINDS: tuple[str, ...] = ("pm",)
+# `jobs.created_by` of every job the Desk itself enqueues (desk/actions.py).
+# It is what makes a job a desk job: the payload alone proves nothing, because
+# any session holding the dispatch tool can write a payload.
+DESK_CREATED_BY = "desk"
 
 ITEM_KINDS: tuple[str, ...] = ("request", "workstream", "owner_action", "proposal")
 ITEM_STATUSES: dict[str, tuple[str, ...]] = {
@@ -61,10 +65,18 @@ def is_open(status: str) -> bool:
     return status not in TERMINAL_STATUSES
 
 
-def is_desk_job(payload: dict | None) -> bool:
-    """True for a job the Desk launched (PM today; workers and evaluators in
-    Phase 2). Such jobs are retried and reported by the Desk, not by the
-    runner's escalation chain or the Telegram failure card."""
+def is_desk_job(payload: dict | None, created_by: str | None) -> bool:
+    """True for a job the Desk ITSELF launched (PM today; workers and
+    evaluators in Phase 2). Such jobs are retried and reported by the Desk, not
+    by the runner's escalation chain or the Telegram failure card, and their
+    payload names the desk their tools act on.
+
+    Both halves are required. `created_by` is set by the code that inserts the
+    row and cannot be chosen through the dispatch tool (which stamps
+    `dispatch-mcp`); without that check a dispatched job carrying a `desk`
+    payload could pose as a project manager or silence its own failure."""
+    if created_by != DESK_CREATED_BY:
+        return False
     desk = (payload or {}).get("desk")
     return isinstance(desk, dict) and bool(desk)
 
@@ -145,16 +157,28 @@ def validate_item(kind: str, fields: dict[str, Any]) -> list[str]:
             errors.append(f"{name} must be a list of short strings")
         elif len(value) > MAX_LIST:
             errors.append(f"{name} has {len(value)} entries; the limit is {MAX_LIST}")
+        else:
+            # Refused, never cut: a step can be a command the owner copies.
+            for position, entry in enumerate(value, start=1):
+                if len(entry) > MAX_LIST_ITEM:
+                    errors.append(
+                        f"{name} entry {position} is {len(entry)} characters; the limit "
+                        f"is {MAX_LIST_ITEM} — shorten it or split it in two")
     if kind == "owner_action":
-        # Spec §5.9: an owner action must carry why it matters, the exact
-        # steps or the exact question, and a source.
+        # Spec §5.9: an owner action must carry why it matters, what it
+        # unblocks, the exact steps or the exact question, an effort estimate
+        # and a source. All five, or it is not raised.
         if not str(fields.get("why") or "").strip():
             errors.append("an owner action must say why it matters (why)")
+        if not str(fields.get("unblocks") or "").strip():
+            errors.append("an owner action must say what it unblocks (unblocks)")
         has_steps = isinstance(fields.get("steps"), list) and any(
             isinstance(s, str) and s.strip() for s in fields["steps"])
         if not has_steps and not str(fields.get("question") or "").strip():
             errors.append("an owner action needs exact steps (steps) or an exact "
                           "question (question)")
+        if not str(fields.get("effort") or "").strip():
+            errors.append("an owner action needs an effort estimate (effort), e.g. `5 min`")
         if not str(fields.get("source_ref") or "").strip():
             errors.append("an owner action must cite its source (source_ref)")
     return errors
@@ -217,16 +241,18 @@ def check_note(item: Any, *, now: datetime, orders_enabled: bool, pm_active: boo
     if status == "blocked":
         return (f"Not delivered: blocked on {item.blocked_on or 'something unrecorded'} — "
                 f"{item.blocked_reason or 'no reason recorded'}")
+    # Age is always "since you asked": the one clock a manager touching the
+    # card (which stamps updated_at) cannot reset.
+    asked = f"asked {humanize_age(item.created_at, now)} ago"
     if status == "open":
         if not pm_active:
             return "Not delivered: no manager is active on this desk"
-        return (f"Not delivered: recorded {humanize_age(item.created_at, now)} ago, "
-                f"not planned yet")
-    age = humanize_age(item.updated_at, now)
+        return f"Not delivered: {asked}, not planned yet"
     if status == "planned" and not orders_enabled:
-        return (f"Not delivered: planned {age} ago; building from the Desk is not "
+        return (f"Not delivered: {asked}, planned; building from the Desk is not "
                 f"switched on yet")
-    return f"Not delivered: {status} for {age}"
+    words = {"planned": "planned", "working": "working", "verifying": "being checked"}
+    return f"Not delivered: {asked}, {words.get(status, status)}"
 
 
 # ── Commits ─────────────────────────────────────────────────────────────────

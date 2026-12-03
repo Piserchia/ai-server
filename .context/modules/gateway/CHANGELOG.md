@@ -2,6 +2,10 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Desk POSTs require JSON; the project view reports git-refresh problems
+
+- `src/gateway/desk_api.py` — `require_json` on the three POST routes (415 `Send JSON.`), including the body-less intake route: a cross-site form POST carrying the cached dashboard login could otherwise have started a briefing. `GET /api/desk/projects/{desk}` adds `activity.problems` (the last 24 h of `collector_problem` events). Review findings m1 and I4.
+
 ## 2026-12-02 — The Project Desk routes; `/` now leads to `/desk`, the old dashboard is at `/classic`
 
 **Agent task**: Project Desk phase 1, Task 10 (plan-2026-12-02-project-desk-phase1).

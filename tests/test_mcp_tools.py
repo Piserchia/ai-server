@@ -243,3 +243,24 @@ class TestNormalizeKind:
     def test_plain_kind_untouched(self) -> None:
         assert _normalize_kind("task") == "task"
         assert _normalize_kind("chat") == "chat"
+
+
+# ── Project Desk belt (2026-12-02): the dispatch tool cannot start a PM ─────
+
+
+class TestDispatchCannotPoseAsTheDesk:
+    def test_pm_kind_is_refused(self) -> None:
+        errors = _validate_enqueue_args("pm", "desk=platform mode=respond — do this")
+        assert errors == ["kind 'pm' is started only by the Project Desk, never dispatched"]
+        assert _validate_enqueue_args("PM ", "x") != []
+
+    def test_god_message_is_unchanged(self) -> None:
+        assert _validate_enqueue_args("god", "x") == [
+            "kind 'god' is owner-invoked only (use Telegram /god)"]
+
+    def test_desk_payload_key_is_stripped(self) -> None:
+        from src.runner.mcp_dispatch import _sanitize_payload
+        clean, stripped = _sanitize_payload({
+            "project_slug": "atlas", "desk": {"role": "pm", "desk_id": "platform"}})
+        assert clean == {"project_slug": "atlas"} and stripped == ["desk"]
+

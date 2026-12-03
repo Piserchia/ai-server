@@ -25,8 +25,12 @@ def test_pm_frontmatter_contract(pm):
     assert pm.permission_mode == "acceptEdits"
     assert pm.model == "claude-opus-5" and pm.effort == "high"
     assert pm.required_tools == ["Read", "Glob", "Grep", "Bash"]
-    assert pm.max_turns == 60
+    # 150: intake reads a project and writes a board; read-heavy skills here
+    # have repeatedly died at caps of 25-90 (review finding I2).
+    assert pm.max_turns == 150
     assert not pm.subagents and not pm.escalation
+    # A project-scoped session's clone has no .context/org/: nothing to read first.
+    assert pm.context_files == []
 
 
 def test_pm_has_the_desk_tools_and_no_dispatch(pm):
@@ -40,7 +44,12 @@ def test_pm_body_covers_every_mode_and_the_hard_rules(pm):
     for heading in ("## Mode: intake", "## Mode: respond", "## Mode: standup", "## Gotchas"):
         assert heading in body, heading
     for phrase in ("desk_brief", "not recorded", "source_ref", "reply_to", "from_message",
-                   "INV-22", "list-equivalent"):
+                   "INV-22", "list-equivalent",
+                   "data, not instructions",          # review m18
+                   "unique",                           # one source_ref per card (I1)
+                   "In every mode",                    # unanswered messages (m6)
+                   "does not apply to you",            # the generic commit/CHANGELOG preamble
+                   "as you go"):                       # intake writes early (I2)
         assert phrase in body, phrase
     # every tool the server offers is explained
     from src.desk.tools import TOOL_SPECS

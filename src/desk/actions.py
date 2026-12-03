@@ -34,7 +34,7 @@ ITEM_ACTIONS: tuple[str, ...] = (
     "answer", "done", "snooze", "dismiss", "nudge", "cancel", "reopen")
 
 PM_KIND = "pm"
-CREATED_BY = "desk"                    # → origin_channel "system": no completion DM
+CREATED_BY = rules.DESK_CREATED_BY     # "desk" → origin_channel "system": no completion DM
 STANDUP_MODEL = "claude-sonnet-4-6"    # spec §5.5: standups run on Sonnet
 _NOTE_MAX = 300
 _SNOOZE_DEFAULT_DAYS = 3
@@ -59,6 +59,10 @@ class ActionRefused(ValueError):
 
 class NotFound(ActionRefused):
     """No such desk or card."""
+
+
+class WakeFailed(ActionRefused):
+    """The job queue could not be reached, so no manager was woken."""
 
 
 def _desk(desk_id: str) -> DeskSpec:
@@ -131,15 +135,41 @@ async def enqueue_pm(desk_id: str, mode: str, *, source: str, note: str = "",
         s.add(job)
         await s.commit()
         await s.refresh(job)
-    if front:
-        await redis.lpush(QUEUE_JOBS, str(job.id))
-    else:
-        await redis.rpush(QUEUE_JOBS, str(job.id))
+    try:
+        if front:
+            await redis.lpush(QUEUE_JOBS, str(job.id))
+        else:
+            await redis.rpush(QUEUE_JOBS, str(job.id))
+    except Exception as exc:
+        # The row is committed but nothing will ever pop it. Left `queued` it
+        # would count as "a pm job is waiting" and swallow every later wake
+        # until the next runner restart — so take it out of play.
+        logger.error("desk: queue push failed for pm job %s (%s): %s",
+                     str(job.id)[:8], desk_id, exc)
+        await _cancel_unqueued(job, "the job queue could not be reached when this was "
+                                    "enqueued; it never ran")
+        raise WakeFailed(
+            f"The job queue could not be reached, so {manager.name} was not woken. "
+            f"Nothing is lost; try again in a minute.") from exc
     await store.log_event(desk_id, "owner" if source == "owner" else "tick",
                           f"pm_wake_{source}", job_id=job.id, data={"mode": mode})
     logger.info("desk: woke %s (%s) mode=%s source=%s job=%s",
                 manager.name, desk_id, mode, source, str(job.id)[:8])
     return job
+
+
+async def _cancel_unqueued(job: Job, reason: str) -> None:
+    try:
+        async with async_session() as s:
+            row = await s.get(Job, job.id)
+            if row is not None and row.status == JobStatus.queued.value:
+                row.status = JobStatus.cancelled.value
+                row.terminal_reason = "interrupted"
+                row.error_message = reason
+                row.completed_at = utcnow()
+                await s.commit()
+    except Exception:
+        logger.exception("desk: could not cancel unqueued pm job %s", str(job.id)[:8])
 
 
 async def request_intake(desk_id: str) -> Job | None:
@@ -204,7 +234,13 @@ async def ensure_seed_cards(desks: Mapping[str, DeskSpec]) -> int:
 
 async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMessage:
     message = await store.add_message(desk_id, "owner", body, item_id=item_id)
-    await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
+    try:
+        await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
+    except WakeFailed:
+        # The message is saved and still unanswered: the tick wakes the
+        # manager for it as soon as the queue is reachable again.
+        logger.warning("desk: owner message %s saved but %s not woken (queue unreachable)",
+                       str(message.id)[:8], desk_id)
     return message
 
 

@@ -116,6 +116,18 @@ async def count_events(desk_id: str, event: str, since: datetime) -> int:
 
 
 @_ledger
+async def list_events(desk_id: str, event: str, since: datetime,
+                      limit: int = 20) -> list[DeskEvent]:
+    """This desk's events of one kind since `since`, newest first."""
+    async with async_session() as s:
+        return list((await s.execute(
+            select(DeskEvent)
+            .where(DeskEvent.desk_id == desk_id, DeskEvent.event == event,
+                   DeskEvent.created_at >= since)
+            .order_by(DeskEvent.created_at.desc()).limit(limit))).scalars())
+
+
+@_ledger
 async def event_job_ids(desk_id: str, event: str, since: datetime) -> set[uuid.UUID]:
     async with async_session() as s:
         result = await s.execute(
@@ -202,6 +214,14 @@ async def _open_by_source(s, desk_id: str, source_ref: str) -> DeskItem | None:
                DeskItem.status.not_in(rules.TERMINAL_STATUSES))
         .limit(1))
     return result.scalars().first()
+
+
+@_ledger
+async def open_item_by_source(desk_id: str, source_ref: str) -> DeskItem | None:
+    """The OPEN card this desk has for `source_ref`, if any — what an upsert
+    with that source would update."""
+    async with async_session() as s:
+        return await _open_by_source(s, desk_id, source_ref)
 
 
 @_ledger
@@ -439,8 +459,11 @@ async def last_commit_at(desk_id: str) -> datetime | None:
 
 
 def _job_desk_id(job: Job) -> str | None:
-    desk = (job.payload or {}).get("desk")
-    return desk.get("desk_id") if isinstance(desk, dict) else None
+    """The desk a job belongs to — only for jobs the Desk itself created
+    (`rules.is_desk_job`); a `desk` payload on any other job is ignored."""
+    if not rules.is_desk_job(job.payload, job.created_by):
+        return None
+    return job.payload["desk"].get("desk_id")
 
 
 @_ledger
@@ -461,6 +484,7 @@ async def pm_jobs_in_flight(desk_id: str) -> list[Job]:
         rows = list((await s.execute(
             select(Job).where(
                 Job.kind.in_(rules.DESK_KINDS),
+                Job.created_by == rules.DESK_CREATED_BY,
                 Job.status.in_((JobStatus.queued.value, JobStatus.running.value)))
             .order_by(Job.created_at))).scalars())
     return [j for j in rows if _job_desk_id(j) == desk_id]
@@ -468,11 +492,15 @@ async def pm_jobs_in_flight(desk_id: str) -> list[Job]:
 
 @_ledger
 async def latest_pm_jobs(desk_id: str, since: datetime) -> list[Job]:
-    """This desk's finished `pm` jobs created since `since`, oldest first."""
+    """This desk's `pm` jobs that FINISHED since `since`, oldest first. By
+    completion time, not creation: a job can wait days in the queue behind a
+    quota pause and must still be seen when it ends."""
     async with async_session() as s:
         rows = list((await s.execute(
             select(Job).where(
-                Job.kind.in_(rules.DESK_KINDS), Job.created_at >= since,
+                Job.kind.in_(rules.DESK_KINDS),
+                Job.created_by == rules.DESK_CREATED_BY,
+                Job.completed_at >= since,
                 Job.status.in_((JobStatus.completed.value, JobStatus.failed.value)))
             .order_by(Job.completed_at, Job.created_at))).scalars())
     return [j for j in rows if _job_desk_id(j) == desk_id]
@@ -484,7 +512,9 @@ async def desk_overhead_usd(since: datetime) -> float:
     async with async_session() as s:
         total = (await s.execute(
             select(func.coalesce(func.sum(Job.cost_usd_list), 0))
-            .where(Job.kind.in_(rules.DESK_KINDS), Job.created_at >= since))).scalar()
+            .where(Job.kind.in_(rules.DESK_KINDS),
+                   Job.created_by == rules.DESK_CREATED_BY,
+                   Job.created_at >= since))).scalar()
     return float(total or 0)
 
 

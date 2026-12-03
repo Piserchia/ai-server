@@ -140,6 +140,14 @@ def test_read_repo_bounds_the_log(repo):
     assert f"--since={collector.LOOKBACK_DAYS}.days" in log
 
 
+def test_git_env_is_minimal_but_keeps_what_fetch_needs(monkeypatch):
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+    monkeypatch.setenv("WEB_AUTH_TOKEN", "must-not-leak")
+    env = collector._git_env()
+    assert env["GIT_TERMINAL_PROMPT"] == "0" and env["SSH_AUTH_SOCK"] == "/tmp/agent.sock"
+    assert "WEB_AUTH_TOKEN" not in env and "POSTGRES_DSN" not in env
+
+
 # ── the whole pass ──────────────────────────────────────────────────────────
 
 class _Store:

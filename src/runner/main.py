@@ -737,7 +737,7 @@ async def _process_job(job_id: uuid.UUID) -> None:
         # Project Desk jobs are skipped too: a PM's learnings are desk
         # lessons in the ledger, not module GOTCHAS, and the extra classifier
         # session is overhead no desk budget counts.
-        is_desk = is_desk_job(job.payload)
+        is_desk = is_desk_job(job.payload, job.created_by)
         if not is_internal and not is_internal_skill and not is_escalation and not is_desk:
             try:
                 learning_summary = (result or {}).get("summary", "") if result else ""
@@ -1246,7 +1246,7 @@ async def _maybe_escalate(job: Job) -> None:
     - Level 3: Give up, notify user
     """
     payload = job.payload or {}
-    if is_desk_job(payload):
+    if is_desk_job(payload, getattr(job, "created_by", None)):
         # Project Desk jobs (pm today; workers and evaluators in phase 2) are
         # retried by the Desk itself — the tick re-wakes a manager, a work
         # order counts its own rounds. A second retry chain here would spend
@@ -1466,7 +1466,7 @@ async def _enqueue_job_notice(job_id: uuid.UUID, status: str) -> None:
         job = await s.get(Job, job_id)
         if job is None:
             return
-        if is_desk_job(getattr(job, "payload", None)):
+        if is_desk_job(getattr(job, "payload", None), getattr(job, "created_by", None)):
             # No Telegram card for a Project Desk job, failed or not: the
             # Desk shows it, and the tick is what reacts (spec §5.9).
             return

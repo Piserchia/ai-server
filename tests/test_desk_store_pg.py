@@ -236,13 +236,66 @@ async def test_pm_jobs_in_flight_filters_by_desk(pg_ledger):
 
 
 async def test_latest_pm_jobs_and_recent_jobs(pg_ledger):
-    done = await _job(pg_ledger, status="completed", completed_at=NOW)
-    failed = await _job(pg_ledger, status="failed", completed_at=NOW + timedelta(minutes=1))
+    now = datetime.now(timezone.utc)
+    done = await _job(pg_ledger, status="completed", completed_at=now - timedelta(minutes=2))
+    failed = await _job(pg_ledger, status="failed", completed_at=now - timedelta(minutes=1))
     await _job(pg_ledger)                                         # still queued
-    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    since = now - timedelta(hours=1)
     assert [j.id for j in await store.latest_pm_jobs("atlas", since)] == [done.id, failed.id]
     assert len(await store.recent_jobs(since)) == 3
-    assert await store.recent_jobs(datetime.now(timezone.utc) + timedelta(hours=1)) == []
+    assert await store.recent_jobs(now + timedelta(hours=1)) == []
+
+
+async def test_latest_pm_jobs_goes_by_when_the_job_finished(pg_ledger):
+    # An intake that waited five days in the queue (a long quota pause) and
+    # finished an hour ago must still be seen.
+    now = datetime.now(timezone.utc)
+    waited = await _job(pg_ledger, status="completed", created_at=now - timedelta(days=5),
+                        completed_at=now - timedelta(hours=1))
+    await _job(pg_ledger, status="completed", created_at=now - timedelta(days=9),
+               completed_at=now - timedelta(days=8))              # finished long ago
+    got = await store.latest_pm_jobs("atlas", now - timedelta(days=3))
+    assert [j.id for j in got] == [waited.id]
+
+
+async def test_only_jobs_the_desk_created_count_as_pm_jobs(pg_ledger):
+    # Same kind, same payload, but enqueued through the dispatch tool: not ours.
+    now = datetime.now(timezone.utc)
+    real = await _job(pg_ledger)
+    await _job(pg_ledger, created_by="dispatch-mcp")
+    assert {j.id for j in await store.pm_jobs_in_flight("atlas")} == {real.id}
+    done = await _job(pg_ledger, status="completed", completed_at=now, cost_usd_list=1.0)
+    await _job(pg_ledger, status="completed", completed_at=now, cost_usd_list=5.0,
+               created_by="dispatch-mcp")
+    since = now - timedelta(hours=1)
+    assert [j.id for j in await store.latest_pm_jobs("atlas", since)] == [done.id]
+    assert await store.desk_overhead_usd(since) == pytest.approx(1.0)
+
+
+async def test_open_item_by_source(pg_ledger):
+    fields = {"title": "Rotate keys", "why": "w", "steps": ["a"], "source_ref": "ctx:40"}
+    card = await store.create_item("atlas", "owner_action", fields, created_by="pm")
+    assert (await store.open_item_by_source("atlas", "ctx:40")).id == card.id
+    assert await store.open_item_by_source("pickem", "ctx:40") is None
+    assert await store.open_item_by_source("atlas", "ctx:41") is None
+    await store.update_item(card.id, {"status": "done"})
+    assert await store.open_item_by_source("atlas", "ctx:40") is None
+
+
+async def test_list_events(pg_ledger):
+    await store.log_event("atlas", "tick", "collector_problem",
+                          data={"repo": "atlas", "problem": "git fetch failed: x"})
+    await store.log_event("atlas", "tick", "collector_problem",
+                          data={"repo": "atlas", "problem": "git timed out after 20 s"})
+    await store.log_event("pickem", "tick", "collector_problem", data={"repo": "pickem"})
+    await store.log_event("atlas", "tick", "pm_wake_system")
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    got = await store.list_events("atlas", "collector_problem", since)
+    assert [e.data["problem"] for e in got] == [
+        "git timed out after 20 s", "git fetch failed: x"]            # newest first
+    assert len(await store.list_events("atlas", "collector_problem", since, limit=1)) == 1
+    later = datetime.now(timezone.utc) + timedelta(hours=1)
+    assert await store.list_events("atlas", "collector_problem", later) == []
 
 
 async def test_desk_overhead_sums_only_desk_kinds(pg_ledger):

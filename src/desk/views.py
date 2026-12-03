@@ -169,10 +169,27 @@ def build_home(*, desks: Mapping[str, DeskSpec], managers: Iterable[Any],
     return {"fleet": fleet, "needs_you": cards, "desks": rows, "generated_at": _iso(now)}
 
 
+def _collector_problems(events: Iterable[Any], now: datetime) -> list[dict[str, Any]]:
+    """One line per distinct (repo, problem), its most recent sighting. The
+    activity feed claims to be current; when git could not be read it must
+    say so instead of looking quietly stale."""
+    seen: dict[tuple[Any, str], dict[str, Any]] = {}
+    for event in sorted(events, key=lambda e: e.created_at, reverse=True):
+        data = event.data if isinstance(event.data, dict) else None
+        if not data or not data.get("problem"):
+            continue
+        key = (data.get("repo"), str(data["problem"]))
+        if key not in seen:
+            seen[key] = {"repo": data.get("repo"),
+                         "problem": rules.clip(str(data["problem"]), SUMMARY_MAX),
+                         "age": _age(event.created_at, now)}
+    return list(seen.values())
+
+
 def build_project(*, desk: DeskSpec, manager: Any, items: Iterable[Any],
                   deliveries: Iterable[Any], messages: Iterable[Any],
-                  commits: Iterable[Any], jobs: Iterable[Any], pm_busy: bool,
-                  now: datetime) -> dict[str, Any]:
+                  commits: Iterable[Any], jobs: Iterable[Any], problems: Iterable[Any],
+                  pm_busy: bool, now: datetime) -> dict[str, Any]:
     items = list(items)
     columns: dict[str, list[dict[str, Any]]] = {"working": [], "blocked": []}
     for item in items:
@@ -193,7 +210,8 @@ def build_project(*, desk: DeskSpec, manager: Any, items: Iterable[Any],
         "suggests": [],                      # proposals arrive in phase 3
         "messages": [message_out(m) for m in messages],
         "activity": {"commits": [commit_out(c, now) for c in commits],
-                     "jobs": [job_out(j, now) for j in jobs]},
+                     "jobs": [job_out(j, now) for j in jobs],
+                     "problems": _collector_problems(problems, now)},
         "generated_at": _iso(now),
     }
 

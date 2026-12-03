@@ -37,8 +37,8 @@ async def _queue(fake) -> list[str]:
     return await fake.redis.lrange(QUEUE_JOBS, 0, -1)
 
 
-OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "steps": ["do it"],
-                "source_ref": "ctx:40"}
+OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "unblocks": "the deploy",
+                "steps": ["do it"], "effort": "5 min", "source_ref": "ctx:40"}
 
 
 # ── job shape ───────────────────────────────────────────────────────────────
@@ -132,6 +132,41 @@ async def test_enqueue_pm_rejects_an_unknown_mode(desk):
 async def test_enqueue_pm_when_disabled(desk, monkeypatch):
     monkeypatch.setattr(settings, "desk_enabled", False)
     assert await actions.enqueue_pm("atlas", "respond", source="owner") is None
+
+
+# ── the queue is unreachable (review finding I3) ────────────────────────────
+
+class _DeadQueue:
+    async def lpush(self, *a):
+        raise ConnectionError("redis is down")
+
+    rpush = lpush
+
+
+async def test_a_failed_queue_push_does_not_leave_a_queued_row(desk, monkeypatch):
+    # A row left `queued` with no queue entry would count as "a PM job is
+    # waiting" forever: every later wake dropped, the desk mute until a restart.
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    with pytest.raises(actions.WakeFailed, match="queue"):
+        await actions.enqueue_pm("atlas", "respond", source="owner", front=True)
+    job = desk.jobs[-1]
+    assert job.status == "cancelled" and "queue" in job.error_message
+    assert job.completed_at is not None
+    assert await desk.pm_jobs_in_flight("atlas") == []
+    assert "pm_wake_owner" not in desk.event_names("atlas")
+
+
+async def test_an_owner_message_is_kept_when_the_wake_fails(desk, monkeypatch):
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    message = await actions.post_owner_message("atlas", "hello")     # no error to the owner
+    assert message.body == "hello" and [m.body for m in desk.messages] == ["hello"]
+    assert message.answered_at is None           # the tick will re-wake when the queue is back
+
+
+async def test_intake_tells_the_owner_when_the_wake_fails(desk, monkeypatch):
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    with pytest.raises(ActionRefused, match="queue"):
+        await actions.request_intake("atlas")
 
 
 # ── post_owner_message ──────────────────────────────────────────────────────

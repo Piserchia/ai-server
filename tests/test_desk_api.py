@@ -17,8 +17,8 @@ from tests.desk_fakes import FakeStore
 
 REPO = Path(__file__).resolve().parent.parent
 DESKS = load_desks(REPO / "desk.yml")
-OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "steps": ["do it"],
-                "source_ref": "ctx:40", "effort": "5 min"}
+OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "unblocks": "the deploy",
+                "steps": ["do it"], "source_ref": "ctx:40", "effort": "5 min"}
 
 
 @pytest.fixture
@@ -39,6 +39,7 @@ def ledger(monkeypatch, fake_redis):
     monkeypatch.setattr(desk_api.quota, "is_paused", not_paused)
     monkeypatch.setattr(desk_api.quota, "is_provider_paused", lane_ok)
     monkeypatch.setattr(settings, "desk_enabled", True)
+    monkeypatch.setattr(settings, "desk_weekly_budget_usd", 40.0)
     monkeypatch.setattr(settings, "server_root", REPO)
     fake.redis = fake_redis
     return fake
@@ -46,11 +47,16 @@ def ledger(monkeypatch, fake_redis):
 
 @pytest.fixture
 def client(ledger):
+    # Both checks: the Desk's routes use require_owner, `/` is web.py's own
+    # route. The deploy gate runs with production's WEB_AUTH_TOKEN exported, so
+    # a test that relied on the token being empty would fail there.
     web.app.dependency_overrides[desk_api.require_owner] = lambda: None
+    web.app.dependency_overrides[web._check_auth] = lambda: None
     try:
         yield TestClient(web.app, follow_redirects=False)
     finally:
         web.app.dependency_overrides.pop(desk_api.require_owner, None)
+        web.app.dependency_overrides.pop(web._check_auth, None)
 
 
 async def _seed(ledger):
@@ -122,6 +128,7 @@ def test_unknown_desk_404(client):
     assert client.get("/api/desk/items/not-a-uuid").status_code == 404
     assert client.post(f"/api/desk/items/{uuid.uuid4()}/actions",
                        json={"action": "done"}).status_code == 404
+    assert client.post("/api/desk/projects/nope/manager/intake", json={}).status_code == 404
 
 
 async def test_item_view_lists_what_blocks_it(client, ledger):
@@ -169,7 +176,7 @@ async def test_post_409_when_disabled(client, ledger, monkeypatch):
     card, request = await _seed(ledger)
     monkeypatch.setattr(settings, "desk_enabled", False)
     for path, body in (("/api/desk/projects/atlas/messages", {"body": "x"}),
-                       ("/api/desk/projects/atlas/manager/intake", {}),
+                       ("/api/desk/projects/atlas/manager/intake", {}),          # JSON {}
                        (f"/api/desk/items/{card.id}/actions", {"action": "done"})):
         resp = client.post(path, json=body)
         assert resp.status_code == 409, path
@@ -194,11 +201,42 @@ async def test_action_roundtrip(client, ledger):
 
 async def test_intake_route(client, ledger):
     await _seed(ledger)
-    resp = client.post("/api/desk/projects/atlas/manager/intake")
+    resp = client.post("/api/desk/projects/atlas/manager/intake", json={})
     assert resp.status_code == 200 and resp.json()["manager"] == "Ledger"
     assert uuid.UUID(resp.json()["job_id"])
-    again = client.post("/api/desk/projects/atlas/manager/intake")
+    again = client.post("/api/desk/projects/atlas/manager/intake", json={})
     assert again.status_code == 400 and "already working" in again.json()["detail"]
+
+
+async def test_a_post_that_is_not_json_is_refused(client, ledger):
+    # Review finding m1: a page on another site can make the browser send a
+    # plain form POST with the cached dashboard login, but not a JSON one
+    # (that needs a preflight this server does not answer). Every Desk POST
+    # therefore requires JSON — including the one that takes no fields.
+    card, request = await _seed(ledger)
+    for path in ("/api/desk/projects/atlas/manager/intake",
+                 "/api/desk/projects/atlas/messages",
+                 f"/api/desk/items/{card.id}/actions"):
+        bare = client.post(path)
+        form = client.post(path, data={"body": "x", "action": "done"})
+        text = client.post(path, content=b'{"body":"x","action":"done"}',
+                           headers={"Content-Type": "text/plain"})
+        for resp in (bare, form, text):
+            assert resp.status_code == 415, (path, resp.status_code)
+            assert resp.json()["detail"] == "Send JSON."
+    assert ledger.jobs == [] and ledger.messages == [] and card.status == "open"
+
+
+async def test_project_view_says_when_git_history_could_not_be_refreshed(client, ledger):
+    await _seed(ledger)
+    await ledger.log_event("atlas", "tick", "collector_problem",
+                           data={"repo": "atlas", "problem": "git fetch failed: no route"})
+    await ledger.log_event("pickem", "tick", "collector_problem",
+                           data={"repo": "pickem", "problem": "x"})
+    problems = client.get("/api/desk/projects/atlas").json()["activity"]["problems"]
+    assert len(problems) == 1
+    assert problems[0]["repo"] == "atlas"
+    assert problems[0]["problem"] == "git fetch failed: no route" and problems[0]["age"]
 
 
 # ── the app's files ─────────────────────────────────────────────────────────

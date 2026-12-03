@@ -137,10 +137,14 @@ export function mount(root, params, ctx) {
           `${j.age} ago${cost ? `, ${cost}` : ""}`),
         j.error ? el("span", { class: "fine line-error" }, j.error) : null);
     });
+    const problems = (last.activity.problems || []).map((p) => el("p",
+      { class: "fine line-error" },
+      `Git history for ${p.repo} could not be refreshed, last seen ${p.age} ago: ${p.problem}`));
     replace(activity,
       el("h2", { class: "section-title" }, "Activity"),
       el("p", { class: "fine" },
         "Straight from git and the job queue, so it is current even when a card is not."),
+      problems,
       el("div", { class: "activity-cols" },
         el("div", {},
           el("h3", { class: "column-title" }, "Commits"),

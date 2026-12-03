@@ -29,13 +29,22 @@ logger = logging.getLogger(__name__)
 # `god` is the owner-invoked break-glass — reachable ONLY via Telegram /god.
 # Before this check, any skill holding the dispatch MCP could enqueue a
 # kind='god' job and inherit host isolation + bypassPermissions.
-_FORBIDDEN_KINDS = frozenset({"god"})
+#
+# `pm` (2026-12-02, Project Desk review C1): a project manager is started only
+# by the Desk itself (desk/actions.enqueue_pm, created_by="desk"). The Desk
+# also refuses to treat any other job as one of its own — this entry is the
+# belt that makes the refusal visible at enqueue time.
+_FORBIDDEN_KINDS: dict[str, str] = {
+    "god": "is owner-invoked only (use Telegram /god)",
+    "pm": "is started only by the Project Desk, never dispatched",
+}
 
 # Payload keys a dispatching session may not set: isolation and permission
 # escalation belong to the target skill's frontmatter, not the caller.
 # (session.resolve_isolation independently ignores loosening overrides —
 # this strip just makes the refusal visible at enqueue time.)
-_STRIPPED_PAYLOAD_KEYS = frozenset({"isolation", "permission_mode", "permission"})
+# `desk` names the desk a Project Desk job acts on; only the Desk writes it.
+_STRIPPED_PAYLOAD_KEYS = frozenset({"isolation", "permission_mode", "permission", "desk"})
 
 
 def _validate_enqueue_args(kind: str, description: str) -> list[str]:
@@ -44,7 +53,7 @@ def _validate_enqueue_args(kind: str, description: str) -> list[str]:
     if not isinstance(kind, str) or not kind.strip():
         errors.append("kind must be a non-empty string")
     elif kind.strip().lower() in _FORBIDDEN_KINDS:
-        errors.append(f"kind '{kind.strip()}' is owner-invoked only (use Telegram /god)")
+        errors.append(f"kind '{kind.strip()}' {_FORBIDDEN_KINDS[kind.strip().lower()]}")
     if not isinstance(description, str) or not description.strip():
         errors.append("description must be a non-empty string")
     return errors

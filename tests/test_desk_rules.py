@@ -93,17 +93,34 @@ def test_validate_item_severity():
 
 
 def test_validate_item_owner_action_must_be_actionable():
+    # Spec §5.9: why it matters, what it unblocks, exact steps or the exact
+    # question, an effort estimate and a source — all five, or it is not raised.
     errs = rules.validate_item("owner_action", {"title": "Rotate the keys"})
     assert errs == [
         "an owner action must say why it matters (why)",
+        "an owner action must say what it unblocks (unblocks)",
         "an owner action needs exact steps (steps) or an exact question (question)",
+        "an owner action needs an effort estimate (effort), e.g. `5 min`",
         "an owner action must cite its source (source_ref)",
     ]
-    ok = {"title": "Rotate the keys", "why": "they leaked", "steps": ["do it"],
-          "source_ref": ".context/CONTEXT.md:40"}
+    ok = {"title": "Rotate the keys", "why": "they leaked", "unblocks": "the deploy",
+          "steps": ["do it"], "effort": "5 min", "source_ref": ".context/CONTEXT.md:40"}
     assert rules.validate_item("owner_action", ok) == []
-    ok_q = {"title": "Close it?", "why": "w", "question": "Close B-0008?", "source_ref": "x"}
+    ok_q = {"title": "Close it?", "why": "w", "unblocks": "u", "effort": "1 min",
+            "question": "Close B-0008?", "source_ref": "x"}
     assert rules.validate_item("owner_action", ok_q) == []
+    for missing in ("unblocks", "effort"):
+        assert len(rules.validate_item("owner_action", {**ok, missing: "  "})) == 1
+
+
+def test_validate_item_refuses_an_over_long_list_entry_instead_of_cutting_it():
+    # A step can be a command the owner copies; a silently shortened one is worse
+    # than a refusal.
+    long = "x" * (rules.MAX_LIST_ITEM + 1)
+    assert rules.validate_item("request", {"title": "t", "steps": ["ok", long]}) == [
+        f"steps entry 2 is {rules.MAX_LIST_ITEM + 1} characters; the limit is "
+        f"{rules.MAX_LIST_ITEM} — shorten it or split it in two"]
+    assert rules.validate_item("request", {"title": "t", "plan": ["x" * rules.MAX_LIST_ITEM]}) == []
 
 
 def test_validate_item_lists_are_bounded_lists_of_strings():
@@ -207,23 +224,31 @@ def test_check_note_blocked():
 
 
 def test_check_note_open():
-    assert _note(_item(status="open")) == "Not delivered: recorded 2 h ago, not planned yet"
+    assert _note(_item(status="open")) == "Not delivered: asked 2 h ago, not planned yet"
     assert _note(_item(status="open"), pm_active=False) == (
         "Not delivered: no manager is active on this desk")
 
 
 def test_check_note_planned_before_orders_exist():
-    item = _item(status="planned", updated_at=NOW - timedelta(minutes=30))
+    item = _item(status="planned", created_at=NOW - timedelta(days=9))
     assert _note(item) == (
-        "Not delivered: planned 30 min ago; building from the Desk is not switched on yet")
-    assert _note(item, orders_enabled=True) == "Not delivered: planned for 30 min"
+        "Not delivered: asked 9 d ago, planned; building from the Desk is not switched on yet")
+    assert _note(item, orders_enabled=True) == "Not delivered: asked 9 d ago, planned"
 
 
 def test_check_note_working_and_verifying():
-    item = _item(status="working", updated_at=NOW - timedelta(days=3))
-    assert _note(item, orders_enabled=True) == "Not delivered: working for 3 d"
-    item = _item(status="verifying", updated_at=NOW - timedelta(seconds=40))
-    assert _note(item, orders_enabled=True) == "Not delivered: verifying for 40 s"
+    item = _item(status="working", created_at=NOW - timedelta(days=3))
+    assert _note(item, orders_enabled=True) == "Not delivered: asked 3 d ago, working"
+    item = _item(status="verifying", created_at=NOW - timedelta(seconds=40))
+    assert _note(item, orders_enabled=True) == "Not delivered: asked 40 s ago, being checked"
+
+
+def test_check_note_age_is_since_the_ask_not_since_the_last_touch():
+    # A manager re-verifying a card (which stamps updated_at) must not make a
+    # nine-day-old request read as minutes old.
+    item = _item(status="planned", created_at=NOW - timedelta(days=9),
+                 updated_at=NOW - timedelta(minutes=5))
+    assert "asked 9 d ago" in _note(item)
 
 
 # ── small helpers ───────────────────────────────────────────────────────────
@@ -285,10 +310,23 @@ def test_may_system_wake(kw, expected):
     assert rules.may_system_wake(cap=6, **kw) == expected
 
 
-@pytest.mark.parametrize("payload, expected", [
-    (None, False), ({}, False), ({"desk": None}, False), ({"desk": "pm"}, False),
-    ({"desk": {}}, False), ({"desk": {"role": "pm"}}, True),
-    ({"project_slug": "atlas"}, False),
+@pytest.mark.parametrize("payload, created_by, expected", [
+    (None, "desk", False), ({}, "desk", False), ({"desk": None}, "desk", False),
+    ({"desk": "pm"}, "desk", False), ({"desk": {}}, "desk", False),
+    ({"project_slug": "atlas"}, "desk", False),
+    ({"desk": {"role": "pm"}}, "desk", True),
+    # The payload alone proves nothing: any session with the dispatch tool can
+    # write it. Only jobs the Desk itself created count.
+    ({"desk": {"role": "pm"}}, "dispatch-mcp", False),
+    ({"desk": {"role": "pm"}}, "web", False),
+    ({"desk": {"role": "pm"}}, "scheduler", False),
+    ({"desk": {"role": "pm"}}, None, False),
+    ({"desk": {"role": "pm"}}, "", False),
 ])
-def test_is_desk_job(payload, expected):
-    assert rules.is_desk_job(payload) is expected
+def test_is_desk_job(payload, created_by, expected):
+    assert rules.is_desk_job(payload, created_by) is expected
+
+
+def test_desk_created_by_is_the_one_actions_uses():
+    from src.desk import actions
+    assert actions.CREATED_BY == rules.DESK_CREATED_BY == "desk"

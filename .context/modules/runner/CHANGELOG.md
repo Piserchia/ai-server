@@ -2,6 +2,22 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — a Project Desk job's workspace clone gets no `delivery.env_files`
+
+- `src/runner/session.py` — new pure `provisions_env_files(job, *, is_anthropic, deliv)`; `run_session` uses it where it copied manifest-declared secret files into a workspace clone. Unchanged for every other job (Anthropic + manifest entry → copied; non-Anthropic → never). A desk job (`is_desk_job`) is now excluded: a project manager reads the project, reads text written by others and writes steps the owner copies — it never needs, and should never hold, a project's broker keys (atlas declares some). `tests/test_desk_tools.py::test_a_desk_job_never_gets_the_projects_credential_files`.
+
+## 2026-12-02 — the dispatch tool cannot start a project manager; desk hooks require `created_by="desk"`
+
+**Agent task**: Project Desk phase 1, review finding C1.
+**Files changed**:
+- `src/runner/mcp_dispatch.py` — `_FORBIDDEN_KINDS` is now a dict of kind → reason and includes `pm` ("is started only by the Project Desk, never dispatched"); `_STRIPPED_PAYLOAD_KEYS` includes `desk`. `god`'s message is unchanged.
+- `src/runner/main.py` — the three desk hooks call `is_desk_job(payload, created_by)`.
+- `tests/test_mcp_tools.py`, `tests/test_desk_tick.py`.
+
+**Why**: a `desk` payload used to be all it took to be treated as a desk job — to get a manager's tools for any desk, or to switch off escalation and the failure card for an arbitrary job. Any of the dispatch-capable skills could have written one.
+
+**Side effects**: none for existing dispatchers (none dispatches `pm` or sets `desk`).
+
 ## 2026-12-02 — a fifth runner task (`desk_loop`); desk jobs skip escalation, the failure card and learning extraction
 
 **Agent task**: Project Desk phase 1, Task 9 (plan-2026-12-02-project-desk-phase1).

@@ -70,10 +70,16 @@ class ToolSpec:
 
 
 def context_from_job(job: Any) -> ToolContext | None:
-    """The desk scope a job carries, or None when it is not a Desk job. Pure."""
-    desk = (getattr(job, "payload", None) or {}).get("desk")
-    if not isinstance(desk, dict):
+    """The desk scope a job carries, or None when it is not a Desk job. Pure.
+
+    A job is a Desk job only when the Desk itself created it
+    (`rules.is_desk_job`: `created_by == "desk"` AND a `desk` payload). The
+    payload alone is not enough — any session with the dispatch tool can
+    enqueue `kind="pm"` with whatever payload it likes."""
+    payload = getattr(job, "payload", None)
+    if not rules.is_desk_job(payload, getattr(job, "created_by", None)):
         return None
+    desk = payload["desk"]
     desk_id, role = desk.get("desk_id"), desk.get("role")
     if not isinstance(desk_id, str) or not desk_id or not isinstance(role, str) or not role:
         return None
@@ -288,7 +294,8 @@ def job_desk(job: Any, desks: dict[str, DeskSpec]) -> str:
     slug, else by skill prefix, else `platform` (spec §5.2). Pure."""
     payload = job.payload if isinstance(job.payload, dict) else {}
     desk = payload.get("desk")
-    if isinstance(desk, dict) and desk.get("desk_id") in desks:
+    if rules.is_desk_job(payload, getattr(job, "created_by", None)) \
+            and desk.get("desk_id") in desks:
         return desk["desk_id"]
     slug = payload.get("project_slug")
     return desk_for_job(job.kind, slug if isinstance(slug, str) else None, desks) or DEFAULT_DESK
@@ -319,7 +326,8 @@ def _clean_fields(args: dict[str, Any]) -> dict[str, Any]:
         if name in args and args[name] is not None:
             value = args[name]
             if isinstance(value, list) and all(isinstance(v, str) for v in value):
-                value = [c for c in (rules.clip(v, rules.MAX_LIST_ITEM) for v in value) if c]
+                # Trimmed, never cut: validate_item refuses an over-long entry.
+                value = [v.strip() for v in value if v.strip()]
             fields[name] = value        # a non-list is left for validate_item to refuse
     return fields
 
@@ -350,15 +358,25 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             raise ToolRefused("that message belongs to another desk")
         if message.author != "owner":
             raise ToolRefused("that is not a message from the owner")
+        if message.item_id is not None:
+            raise ToolRefused(
+                "that message is a note about a card (the owner clicked Done, Answer or "
+                "Nudge on it), not a new request; update that card instead")
         fields.update(body=message.body, source="owner", source_ref=f"message:{message.id}")
 
     if args.get("parent_id"):
         fields["parent_id"] = (await _own_item(ctx, args["parent_id"])).id
 
+    evidence = rules.clip(str(args.get("evidence") or ""), 1000)
+    existing = None
+    if fields.get("source_ref"):
+        existing = await store.open_item_by_source(ctx.desk_id, fields["source_ref"])
+    if existing is not None:
+        return await _update_existing(ctx, existing, kind, fields, evidence)
+
     errors = rules.validate_item(kind, fields)
     if errors:
         raise ToolRefused("; ".join(errors))
-
     created_by = f"pm:{ctx.manager_name}"
     if fields.get("source_ref"):
         item, created = await store.upsert_item_by_source(
@@ -371,6 +389,66 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     return {"id": str(item.id), "created": created, "kind": item.kind, "status": item.status}
 
 
+_KIND_WORDS = {"request": "a request", "workstream": "a workstream",
+               "owner_action": "an owner action", "proposal": "a proposal"}
+_MERGE_FIELDS = ("title", "status", "blocked_on", "severity", "why", "unblocks", "effort",
+                 "steps", "question", "source_ref", "acceptance", "plan")
+
+
+def _merged(item: Any, fields: dict[str, Any]) -> dict[str, Any]:
+    merged = {name: getattr(item, name, None) for name in _MERGE_FIELDS}
+    merged.update(fields)
+    return merged
+
+
+def _closing(item: Any, fields: dict[str, Any]) -> bool:
+    return "status" in fields and not rules.is_open(fields["status"]) \
+        and rules.is_open(item.status)
+
+
+async def _update_existing(ctx: ToolContext, existing: Any, kind: str,
+                           fields: dict[str, Any], evidence: str | None) -> dict[str, Any]:
+    """An upsert that lands on an open card with the same `source_ref`. It is
+    an UPDATE and obeys every rule `update_item` does: an upsert must not be
+    a way around them."""
+    if existing.kind != kind:
+        raise ToolRefused(
+            f"that source_ref is already {_KIND_WORDS[existing.kind]} on your board "
+            f"(“{existing.title}”, id {existing.id}) and a card's kind cannot change. "
+            f"If this is a different thing give it its own source_ref (for example "
+            f"`path#anchor`); to change that card use update_item")
+    fields = dict(fields)
+    fields.pop("source", None)                  # who raised a card never changes
+    if existing.source == "owner":
+        fields.pop("body", None)                # the owner's words are not rewritten
+    errors = rules.validate_item(kind, _merged(existing, fields))
+    if errors:
+        raise ToolRefused("; ".join(errors))
+    if _closing(existing, fields) and kind == "owner_action" and not evidence:
+        raise ToolRefused(_EVIDENCE_NEEDED)
+    old_title = existing.title
+    updated = await store.update_item(existing.id, fields, touch_as_of=True)
+    row = updated or existing
+    data: dict[str, Any] = {"kind": kind, "created": False, "title": row.title}
+    if evidence:
+        data["evidence"] = evidence
+    await _log(ctx, "upsert_item", item_id=existing.id, data=data)
+    out = {"id": str(row.id), "created": False, "kind": row.kind, "status": row.status}
+    if fields.get("title") and fields["title"] != old_title:
+        out["replaced_title"] = old_title
+        out["note"] = (
+            "An open card with this source_ref already existed and you have just renamed "
+            "it. source_ref must be unique per card: if you meant a DIFFERENT thing, put "
+            "the old title back with update_item and create this one with its own "
+            "source_ref (for example `path#anchor`).")
+    return out
+
+
+_EVIDENCE_NEEDED = (
+    "closing an owner action needs evidence: pass evidence=<what you checked that shows "
+    "the owner no longer has to do this>")
+
+
 async def update_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     item = await _own_item(ctx, args.get("id"))
@@ -379,21 +457,17 @@ async def update_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     if not fields and not verified:
         raise ToolRefused("nothing to change: pass a field to update, or verified=true")
 
-    merged = {name: getattr(item, name, None) for name in (
-        "title", "status", "blocked_on", "severity", "why", "steps", "question",
-        "source_ref", "acceptance", "plan")}
-    merged.update(fields)
-    errors = rules.validate_item(item.kind, merged)
+    if "body" in fields and item.source == "owner":
+        raise ToolRefused(
+            "that card's body is the owner's words and is not rewritten; put what you "
+            "want to add in the title, the plan or the acceptance criteria")
+    errors = rules.validate_item(item.kind, _merged(item, fields))
     if errors:
         raise ToolRefused("; ".join(errors))
 
     evidence = rules.clip(str(args.get("evidence") or ""), 1000)
-    closing = "status" in fields and not rules.is_open(fields["status"]) \
-        and rules.is_open(item.status)
-    if closing and item.kind == "owner_action" and not evidence:
-        raise ToolRefused(
-            "closing an owner action needs evidence: pass evidence=<what you checked that "
-            "shows the owner no longer has to do this>")
+    if _closing(item, fields) and item.kind == "owner_action" and not evidence:
+        raise ToolRefused(_EVIDENCE_NEEDED)
 
     updated = await store.update_item(item.id, fields, touch_as_of=verified)
     data: dict[str, Any] = {"changed": sorted(fields), "verified": verified}
@@ -554,11 +628,15 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 ("body",)), post_message),
     ToolSpec(
         "upsert_item",
-        "Create a card, or update the open card with the same source_ref. kind: request "
-        "(needs from_message — the owner's message it records), workstream (work in flight "
-        "you found), owner_action (only the owner can do it: needs why, steps or question, "
-        "and source_ref).",
+        "Create a card, or update the open card with the same source_ref (source_ref must "
+        "be unique per card — use `path#anchor` when one file holds several). kind: "
+        "request (needs from_message — the owner's message it records), workstream (work "
+        "in flight you found), owner_action (only the owner can do it: needs why, "
+        "unblocks, steps or question, effort and source_ref).",
         _schema({"kind": {"type": "string", "enum": list(PM_ITEM_KINDS)},
+                 "evidence": {"type": "string",
+                              "description": "what you checked (required when this "
+                                             "closes an owner action)"},
                  "from_message": {"type": "string",
                                   "description": "owner message id (requests only)"},
                  "parent_id": {"type": "string",
@@ -621,8 +699,12 @@ async def call(name: str, job: Any, args: dict[str, Any] | None) -> dict[str, An
         if spec is None:
             return _text(f"unknown tool `{name}`", error=True)
         if ctx is None:
-            return _text("this session is not a Desk job (no desk in the job payload), so "
+            return _text("this session is not a Desk job (the Desk did not start it), so "
                          "the desk tools are not available to it", error=True)
+        if not settings.desk_enabled:
+            # The kill switch stops sessions already running, not only new wakes.
+            return _text("The Desk is switched off (DESK_ENABLED=0). Nothing was read or "
+                         "changed. Stop here and say so in your final message.", error=True)
         manager = await store.current_manager(ctx.desk_id)
         if manager is not None:
             ctx = ToolContext(desk_id=ctx.desk_id, role=ctx.role, mode=ctx.mode,

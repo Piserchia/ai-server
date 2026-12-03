@@ -147,7 +147,15 @@ def test_project_columns():
     project = views.build_project(
         desk=DESKS["atlas"], manager=_manager(), items=items,
         deliveries=[_delivery()], messages=[], commits=[], jobs=[_job()],
+        problems=[SimpleNamespace(created_at=NOW - timedelta(hours=3), data={
+            "repo": "atlas", "problem": "git fetch failed: no route"}),
+            SimpleNamespace(created_at=NOW - timedelta(hours=9), data={
+                "repo": "atlas", "problem": "git fetch failed: no route"}),
+            SimpleNamespace(created_at=NOW - timedelta(hours=5), data=None)],
         pm_busy=True, now=NOW)
+    # one line per distinct problem, the most recent sighting
+    assert project["activity"]["problems"] == [
+        {"repo": "atlas", "problem": "git fetch failed: no route", "age": "3 h"}]
     assert {c["title"] for c in project["working"]} == {"open request", "planned", "stream"}
     assert {c["title"] for c in project["blocked"]} == {"stuck", "needs me"}
     assert [c["title"] for c in project["needs_you"]] == ["act"]
@@ -156,7 +164,7 @@ def test_project_columns():
     assert project["delivered"][0]["age"] == "2 d"
     assert project["suggests"] == [] and project["pm_busy"] is True
     assert project["desk"] == {"id": "atlas", "label": "Atlas", "projects": ["atlas"]}
-    assert set(project["activity"]) == {"commits", "jobs"}
+    assert set(project["activity"]) == {"commits", "jobs", "problems"}
 
 
 def test_job_out_never_says_spent():
@@ -165,7 +173,8 @@ def test_job_out_never_says_spent():
     assert out["lane"] == "anthropic/claude-opus-4-8" and out["desk_mode"] is None
     blob = json.dumps(views.build_project(
         desk=DESKS["atlas"], manager=_manager(), items=[], deliveries=[_delivery()],
-        messages=[], commits=[], jobs=[_job()], pm_busy=False, now=NOW)).lower()
+        messages=[], commits=[], jobs=[_job()], problems=[], pm_busy=False,
+        now=NOW)).lower()
     blob += json.dumps(FLEET).lower()
     assert "spent" not in blob and "billed" not in blob
     pm = views.job_out(_job(kind="pm", cost_usd_list=None, result=None, payload={

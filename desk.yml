@@ -162,7 +162,10 @@ desks:
     projects: []
     primary: null
     repos:
-      - {name: ai-server, paths: ["{server_root}"], fetch: true}
+      # `{server_root}` is the live production checkout: the deploy path owns
+      # its refs, so the collector only READS it (no fetch). What is deployed
+      # is what the log shows.
+      - {name: ai-server, paths: ["{server_root}"], fetch: false}
     skill_prefixes: ["server-", "ops-", "delivery-", "knowledge-manager", "system-manager"]
     sources:
       - MISSION.md
