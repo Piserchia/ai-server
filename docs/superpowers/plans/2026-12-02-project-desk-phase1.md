@@ -519,3 +519,13 @@ Deferred minors from the review (not fixed in this phase):
 11. The deploy gate does not exercise `store.py`'s SQL (the Postgres round-trips are opt-in); `test_runner_starts_the_desk_loop…` asserts on source text.
 12. Unmatched jobs count as `platform` activity and can trigger Alfred's daily standup.
 
+Second review (the fix commit `d6248ca` only): **LGTM, deployable as is**; all seven findings closed. It raised five further minors, also deferred so that the reviewed commit is the one that deploys:
+
+13. While Redis is unreachable every wake attempt inserts a `pm` row and cancels it (one a minute per desk with an old unanswered message). Fix: ping before the insert; stop the re-wake pass on the first `WakeFailed`.
+14. A collection whose database call hangs is never replaced, so standups stop being evaluated until the runner restarts. Fix: bound the background task (`asyncio.wait_for`, 15 minutes).
+15. Two sessions upserting the same `source_ref` within milliseconds: the second can still reach the store's unfiltered update. Fix: create with `create_item` and route an `IntegrityError` to the rule-checked update.
+16. The "did not finish" chat line is written before the job is marked seen; if a later write fails it is posted again next minute. Fix: mark seen first.
+17. An upsert that reuses another card's `source_ref` for a different thing still overwrites that card (it now says so and returns the old title, but not the old why/steps). Stricter option: refuse a title change unless `replace: true`.
+
+Watch the first briefing closely: it is the first real test of the 150-turn cap and of the failed-briefing chat line.
+
