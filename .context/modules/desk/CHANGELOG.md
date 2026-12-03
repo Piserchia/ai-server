@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-03 — A delivery date given without a time is a day, not midnight UTC
+
+**Agent task**: found on the fourth real briefing (The Server): the manager passed `delivered_at: "2026-12-03"` for seven deliveries.
+**Files changed**: `src/desk/tools.py` (`_delivered_at`, new `_named_commit_date`, `_DATE_ONLY`), `tests/test_desk_tools.py`.
+**Why**: a date-only value was stored as 00:00 UTC, which is the evening before in the owner's time zone, so something shipped on 12-03 read as shipped 12-02.
+**Side effects**: a date-only `delivered_at` now becomes the named commit's own timestamp when that commit was made within one day of the stated date, else 12:00 UTC. A value with a time is still taken as written. Rows already stored at exactly 00:00:00 UTC are corrected by hand after this deploys.
+**Gotchas discovered**: none new; same family as the entry below — a stored value that is exact for one reader (UTC) and wrong for the one who looks at it.
+
 ## 2026-12-03 — A delivery is dated when it shipped, not when it was recorded
 
 **Agent task**: found while checking the first two real briefings (owner's instruction: check each board before starting the next).

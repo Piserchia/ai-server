@@ -284,6 +284,50 @@ async def test_the_date_is_the_newest_of_all_the_commits_a_delivery_names(ledger
         "dedupe_key": "abc1234", "evidence": {"commits": shas}})
     assert ledger.deliveries[-1].delivered_at == newest
 
+
+async def test_a_date_without_a_time_is_the_middle_of_that_day(ledger):
+    # Found live 2026-12-03: a manager passed "2026-12-03"; stored as midnight
+    # UTC it read as the evening of 12-02 where the owner lives.
+    ctx = _ctx(ledger)
+    await tools.record_delivery(ctx, {"what": "Chart", "why": "asked", "why_source": "commit",
+                                      "source": "session", "dedupe_key": "k1",
+                                      "delivered_at": "2026-11-22"})
+    assert ledger.deliveries[-1].delivered_at == datetime(2026, 11, 22, 12, 0,
+                                                          tzinfo=timezone.utc)
+    # ... unless the commit it names was made that day: then the commit's own time
+    shipped = datetime(2026, 11, 20, 21, 30, tzinfo=timezone.utc)
+    await ledger.add_commits([{"desk_id": "atlas", "repo": "atlas", "sha": "abc1234" + "0" * 33,
+                               "author": "a", "subject": "s", "body": None,
+                               "committed_at": shipped, "job_id": None}])
+    for stated in ("2026-11-20", "2026-11-21"):       # the commit's day in UTC, or the day after
+        await tools.record_delivery(ctx, {
+            "what": "Table", "why": "asked", "why_source": "commit", "source": "session",
+            "dedupe_key": "abc1234", "delivered_at": stated, "evidence": {"url": stated}})
+        ledger.deliveries[-1].dedupe_key = stated          # let the next call record again
+        assert ledger.deliveries[-1].delivered_at == shipped
+    await tools.record_delivery(ctx, {
+        "what": "Later", "why": "asked", "why_source": "commit", "source": "session",
+        "dedupe_key": "abc1234", "delivered_at": "2026-11-25"})   # deployed days after the commit
+    assert ledger.deliveries[-1].delivered_at == datetime(2026, 11, 25, 12, 0,
+                                                          tzinfo=timezone.utc)
+    # a commit made late in the evening is already "tomorrow" in UTC
+    late = datetime(2026, 11, 21, 2, 0, tzinfo=timezone.utc)      # 21:00 on 11-20 in New York
+    await ledger.add_commits([{"desk_id": "atlas", "repo": "atlas", "sha": "fed4321" + "0" * 33,
+                               "author": "a", "subject": "s", "body": None,
+                               "committed_at": late, "job_id": None}])
+    await tools.record_delivery(ctx, {
+        "what": "Evening", "why": "asked", "why_source": "commit", "source": "session",
+        "dedupe_key": "fed4321", "delivered_at": "2026-11-20"})
+    assert ledger.deliveries[-1].delivered_at == late
+    # a full timestamp is taken as written, whatever commit is named
+    await tools.record_delivery(ctx, {
+        "what": "Exact", "why": "asked", "why_source": "commit", "source": "session",
+        "dedupe_key": "k-exact", "evidence": {"commits": ["abc1234"]},
+        "delivered_at": "2026-11-25T00:00:00Z"})
+    assert ledger.deliveries[-1].what == "Exact"
+    assert ledger.deliveries[-1].delivered_at == datetime(2026, 11, 25, 0, 0,
+                                                          tzinfo=timezone.utc)
+
 # ── reads ───────────────────────────────────────────────────────────────────
 
 async def test_tools_refuse_cross_desk_item(ledger):

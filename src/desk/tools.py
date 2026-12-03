@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -515,33 +516,51 @@ def _evidence(value: Any) -> dict[str, Any] | None:
     return out or None
 
 
+_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+async def _named_commit_date(ctx: ToolContext, args: dict[str, Any],
+                             evidence: dict[str, Any] | None) -> datetime | None:
+    """The newest date among the collected commits a delivery names
+    (`dedupe_key` and `evidence.commits` together), or None."""
+    named = [str(args.get("dedupe_key") or "")] + list((evidence or {}).get("commits") or [])
+    dates = [d if d.tzinfo is not None else d.replace(tzinfo=timezone.utc)
+             for d in [await store.commit_date(ctx.desk_id, sha)
+                       for sha in named[:1 + rules.MAX_LIST]]
+             if d is not None]
+    return max(dates) if dates else None
+
+
 async def _delivered_at(ctx: ToolContext, args: dict[str, Any], item: Any,
                         evidence: dict[str, Any] | None) -> datetime:
     """When the thing shipped. In order: the date the manager states; the
-    newest date among the collected commits it names (`dedupe_key` and
-    `evidence.commits` together); now, but only for an OPEN REQUEST being
-    delivered in this session. Anything else is refused — a default of "now"
-    stamped a month of history as shipped today (2026-12-03), and an
-    `item_id` that names a workstream or a closed card must not bring that
-    back."""
+    newest date among the collected commits it names; now, but only for an
+    OPEN REQUEST being delivered in this session. Anything else is refused —
+    a default of "now" stamped a month of history as shipped today
+    (2026-12-03), and an `item_id` that names a workstream or a closed card
+    must not bring that back.
+
+    A stated date with no time is a DAY, not midnight UTC (which reads as
+    the evening before where the owner lives): it becomes the named commit's
+    own time when that commit was made within a day of it, else 12:00 UTC."""
     now = datetime.now(timezone.utc)
-    if args.get("delivered_at"):
+    raw = str(args.get("delivered_at") or "").strip()
+    if raw:
         try:
-            stated = datetime.fromisoformat(str(args["delivered_at"]).replace("Z", "+00:00"))
+            stated = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError:
             raise ToolRefused("delivered_at is not a date: use ISO 8601, e.g. "
                               "2026-12-01T10:00:00Z") from None
         if stated.tzinfo is None:
             stated = stated.replace(tzinfo=timezone.utc)
+        if _DATE_ONLY.fullmatch(raw):
+            commit = await _named_commit_date(ctx, args, evidence)
+            near = commit is not None and abs(
+                (commit.astimezone(timezone.utc).date() - stated.date()).days) <= 1
+            stated = commit if near else stated.replace(hour=12)
         return min(stated, now)
-    named = [str(args.get("dedupe_key") or "")] + list((evidence or {}).get("commits") or [])
-    dates = [d for d in [await store.commit_date(ctx.desk_id, sha)
-                         for sha in named[:1 + rules.MAX_LIST]]
-             if d is not None]
-    if dates:
-        newest = max(dates)
-        if newest.tzinfo is None:
-            newest = newest.replace(tzinfo=timezone.utc)
+    newest = await _named_commit_date(ctx, args, evidence)
+    if newest is not None:
         return min(newest, now)
     if item is not None and item.kind == "request" and rules.is_open(item.status):
         return now

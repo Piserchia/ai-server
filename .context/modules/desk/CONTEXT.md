@@ -86,7 +86,7 @@ and strips a `desk` payload key.
 - `DESK_ENABLED=0` stops the tick's wakes, the API's writes and the PM tools of a session already running.
 - The collector runs as a background task of the tick; no step waits for git.
 - A delivery's why needs a `why_source`, or both say `not recorded`.
-- A delivery is dated when it SHIPPED: the stated `delivered_at`, else the date of the collected commit named by `dedupe_key` or `evidence.commits`, else now only for an open request (`item_id`). Anything else is refused, including an undated replay of a delivery already recorded; "now" is never a silent default for history.
+- A delivery is dated when it SHIPPED: the stated `delivered_at`, else the date of the collected commit named by `dedupe_key` or `evidence.commits`, else now only for an open request (`item_id`). A stated date with no time is a day, not midnight UTC: it becomes the named commit's own time when that commit is within a day of it, else 12:00 UTC. Anything else is refused, including an undated replay of a delivery already recorded; "now" is never a silent default for history.
 - One queued `pm` job per desk. A running one does not block a wake.
 - Every Desk POST must be `application/json` (415 otherwise): the cross-site request guard.
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
