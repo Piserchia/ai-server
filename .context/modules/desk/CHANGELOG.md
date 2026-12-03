@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Pure ledger rules
+
+**Agent task**: Project Desk phase 1, Task 3.
+**Files changed**:
+- `src/desk/rules.py` — vocabularies (`ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`), `validate_item` / `validate_status` / `validate_delivery` (sentences, not codes), `check_note` (the tick's answer in words), `needs_you_key`, `board_column`, `is_snoozed`, `parse_trailers`, `humanize_age`, `clip`, `may_system_wake`, `week_overhead_ok`, `is_desk_job`, `default_status`.
+- `tests/test_desk_rules.py`.
+
+**Why**: what a card may say and when the tick may wake a model are decisions; keeping them pure makes every one of them testable without a database.
+
+**Side effects**: none.
+
 ## 2026-12-02 — desk.yml roster and its loader
 
 **Agent task**: Project Desk phase 1, Task 2 (plan-2026-12-02-project-desk-phase1).

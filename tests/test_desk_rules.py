@@ -1,0 +1,294 @@
+"""Pure Project Desk rules: vocabularies, validation, wording, ordering."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from src.desk import rules
+
+NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+
+
+def _item(**over) -> SimpleNamespace:
+    base = dict(
+        id=uuid.uuid4(), desk_id="atlas", kind="request", title="Ship it", status="open",
+        blocked_on=None, blocked_reason=None, severity="normal", snoozed_until=None,
+        created_at=NOW - timedelta(hours=2), updated_at=NOW - timedelta(hours=2),
+    )
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+# ── vocabularies ────────────────────────────────────────────────────────────
+
+def test_vocabularies_are_the_spec_values():
+    assert rules.ITEM_KINDS == ("request", "workstream", "owner_action", "proposal")
+    assert rules.ITEM_STATUSES["request"] == (
+        "open", "planned", "working", "verifying", "delivered", "closed",
+        "blocked", "needs_owner", "cancelled")
+    assert rules.BLOCKED_ON == (
+        "owner", "worker", "evaluation", "capability", "access", "quota", "external")
+    assert rules.TERMINAL_STATUSES == ("closed", "cancelled", "done", "dismissed", "approved")
+    assert rules.PM_MODES == ("intake", "respond", "standup")
+    assert rules.DESK_KINDS == ("pm",)
+
+
+def test_default_status_per_kind():
+    assert rules.default_status("request") == "open"
+    assert rules.default_status("workstream") == "working"
+    assert rules.default_status("owner_action") == "open"
+    assert rules.default_status("proposal") == "open"
+
+
+# ── clip ────────────────────────────────────────────────────────────────────
+
+def test_clip():
+    assert rules.clip(None, 5) is None
+    assert rules.clip("  hi  ", 5) == "hi"
+    assert rules.clip("abcdefgh", 5) == "abcd…"
+    assert len(rules.clip("x" * 500, 200)) == 200
+    assert rules.clip("   ", 5) is None
+
+
+# ── validate_item ───────────────────────────────────────────────────────────
+
+def test_validate_item_accepts_a_minimal_request():
+    assert rules.validate_item("request", {"title": "Add a chart"}) == []
+
+
+def test_validate_item_requires_a_title():
+    assert rules.validate_item("request", {"title": "   "}) == ["title is required"]
+    assert rules.validate_item("request", {}) == ["title is required"]
+
+
+def test_validate_item_rejects_unknown_kind():
+    errs = rules.validate_item("epic", {"title": "x"})
+    assert errs == ["kind `epic` is not one of request, workstream, owner_action, proposal"]
+
+
+def test_validate_item_status_must_fit_the_kind():
+    errs = rules.validate_item("workstream", {"title": "x", "status": "verifying"})
+    assert errs == ["status `verifying` is not allowed for a workstream "
+                    "(allowed: working, blocked, closed, cancelled)"]
+
+
+def test_validate_item_blocked_needs_blocked_on():
+    errs = rules.validate_item("request", {"title": "x", "status": "blocked"})
+    assert errs == ["a blocked card must say what it is blocked on (blocked_on: "
+                    "owner, worker, evaluation, capability, access, quota, external)"]
+    assert rules.validate_item(
+        "request", {"title": "x", "status": "blocked", "blocked_on": "quota"}) == []
+    assert rules.validate_item("request", {"title": "x", "blocked_on": "weather"}) == [
+        "blocked_on `weather` is not one of owner, worker, evaluation, capability, "
+        "access, quota, external"]
+
+
+def test_validate_item_severity():
+    assert rules.validate_item("request", {"title": "x", "severity": "urgent"}) == [
+        "severity `urgent` is not one of low, normal, high"]
+
+
+def test_validate_item_owner_action_must_be_actionable():
+    errs = rules.validate_item("owner_action", {"title": "Rotate the keys"})
+    assert errs == [
+        "an owner action must say why it matters (why)",
+        "an owner action needs exact steps (steps) or an exact question (question)",
+        "an owner action must cite its source (source_ref)",
+    ]
+    ok = {"title": "Rotate the keys", "why": "they leaked", "steps": ["do it"],
+          "source_ref": ".context/CONTEXT.md:40"}
+    assert rules.validate_item("owner_action", ok) == []
+    ok_q = {"title": "Close it?", "why": "w", "question": "Close B-0008?", "source_ref": "x"}
+    assert rules.validate_item("owner_action", ok_q) == []
+
+
+def test_validate_item_lists_are_bounded_lists_of_strings():
+    assert rules.validate_item("request", {"title": "x", "acceptance": "works"}) == [
+        "acceptance must be a list of short strings"]
+    assert rules.validate_item("request", {"title": "x", "plan": [1, 2]}) == [
+        "plan must be a list of short strings"]
+    too_many = ["s"] * (rules.MAX_LIST + 1)
+    assert rules.validate_item("request", {"title": "x", "steps": too_many}) == [
+        f"steps has {rules.MAX_LIST + 1} entries; the limit is {rules.MAX_LIST}"]
+
+
+def test_validate_status():
+    assert rules.validate_status("request", "planned") is None
+    assert rules.validate_status("owner_action", "working") == (
+        "status `working` is not allowed for an owner action (allowed: open, done, dismissed)")
+
+
+def test_is_open():
+    assert rules.is_open("working") and rules.is_open("needs_owner")
+    assert not rules.is_open("done") and not rules.is_open("approved")
+
+
+# ── validate_delivery ───────────────────────────────────────────────────────
+
+def test_validate_delivery_requires_what_why_and_a_source_for_the_why():
+    assert rules.validate_delivery({}) == [
+        "what is required", "why is required",
+        "why_source is required — where the why was read, or the words `not recorded`",
+        "source is required: one of request, loop, session",
+    ]
+    ok = {"what": "Chart added", "why": "not recorded", "why_source": "not recorded",
+          "source": "session"}
+    assert rules.validate_delivery(ok) == []
+    assert rules.validate_delivery({**ok, "source": "magic"}) == [
+        "source `magic` is not one of request, loop, session"]
+
+
+# ── ordering / board ────────────────────────────────────────────────────────
+
+def test_needs_you_key_orders_high_severity_then_oldest():
+    old_normal = _item(severity="normal", created_at=NOW - timedelta(days=9))
+    new_high = _item(severity="high", created_at=NOW - timedelta(hours=1))
+    old_high = _item(severity="high", created_at=NOW - timedelta(days=2))
+    low = _item(severity="low", created_at=NOW - timedelta(days=30))
+    ordered = sorted([old_normal, new_high, low, old_high], key=rules.needs_you_key)
+    assert ordered == [old_high, new_high, old_normal, low]
+
+
+def test_is_snoozed():
+    assert not rules.is_snoozed(_item(), NOW)
+    assert rules.is_snoozed(_item(snoozed_until=NOW + timedelta(days=1)), NOW)
+    assert not rules.is_snoozed(_item(snoozed_until=NOW - timedelta(seconds=1)), NOW)
+
+
+@pytest.mark.parametrize("kind, status, column", [
+    ("request", "open", "working"),
+    ("request", "planned", "working"),
+    ("request", "working", "working"),
+    ("request", "verifying", "working"),
+    ("request", "blocked", "blocked"),
+    ("request", "needs_owner", "blocked"),
+    ("request", "delivered", None),
+    ("request", "closed", None),
+    ("workstream", "working", "working"),
+    ("workstream", "blocked", "blocked"),
+    ("workstream", "closed", None),
+    ("owner_action", "open", None),
+    ("proposal", "open", None),
+])
+def test_board_column(kind, status, column):
+    assert rules.board_column(_item(kind=kind, status=status)) == column
+
+
+# ── check_note: the tick's answer in words ──────────────────────────────────
+
+def _note(item, **kw):
+    kw.setdefault("orders_enabled", False)
+    kw.setdefault("pm_active", True)
+    return rules.check_note(item, now=NOW, **kw)
+
+
+def test_check_note_delivered_and_cancelled():
+    assert _note(_item(status="delivered")) == "Delivered"
+    assert _note(_item(status="closed")) == "Delivered"
+    assert _note(_item(status="cancelled")) == "Cancelled"
+
+
+def test_check_note_waiting_on_owner():
+    assert _note(_item(status="needs_owner", blocked_reason="rotate the keys")) == (
+        "Not delivered: waiting on you — rotate the keys")
+    assert _note(_item(status="needs_owner")) == (
+        "Not delivered: waiting on you — see Needs you")
+
+
+def test_check_note_blocked():
+    item = _item(status="blocked", blocked_on="quota", blocked_reason="window paused")
+    assert _note(item) == "Not delivered: blocked on quota — window paused"
+    assert _note(_item(status="blocked", blocked_on="access")) == (
+        "Not delivered: blocked on access — no reason recorded")
+
+
+def test_check_note_open():
+    assert _note(_item(status="open")) == "Not delivered: recorded 2 h ago, not planned yet"
+    assert _note(_item(status="open"), pm_active=False) == (
+        "Not delivered: no manager is active on this desk")
+
+
+def test_check_note_planned_before_orders_exist():
+    item = _item(status="planned", updated_at=NOW - timedelta(minutes=30))
+    assert _note(item) == (
+        "Not delivered: planned 30 min ago; building from the Desk is not switched on yet")
+    assert _note(item, orders_enabled=True) == "Not delivered: planned for 30 min"
+
+
+def test_check_note_working_and_verifying():
+    item = _item(status="working", updated_at=NOW - timedelta(days=3))
+    assert _note(item, orders_enabled=True) == "Not delivered: working for 3 d"
+    item = _item(status="verifying", updated_at=NOW - timedelta(seconds=40))
+    assert _note(item, orders_enabled=True) == "Not delivered: verifying for 40 s"
+
+
+# ── small helpers ───────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("delta, text", [
+    (timedelta(seconds=0), "0 s"),
+    (timedelta(seconds=59), "59 s"),
+    (timedelta(seconds=60), "1 min"),
+    (timedelta(minutes=59), "59 min"),
+    (timedelta(hours=1), "1 h"),
+    (timedelta(hours=47), "47 h"),
+    (timedelta(hours=48), "2 d"),
+    (timedelta(days=13), "13 d"),
+    (timedelta(days=14), "2 wk"),
+    (timedelta(days=56), "8 wk"),
+])
+def test_humanize_age(delta, text):
+    assert rules.humanize_age(NOW - delta, NOW) == text
+
+
+def test_humanize_age_never_negative_and_accepts_naive():
+    assert rules.humanize_age(NOW + timedelta(minutes=5), NOW) == "0 s"
+    assert rules.humanize_age((NOW - timedelta(hours=1)).replace(tzinfo=None), NOW) == "1 h"
+
+
+def test_parse_trailers():
+    job, order = str(uuid.uuid4()), str(uuid.uuid4())
+    body = f"Do the thing.\n\nJob: {job}\nDesk-Order: {order}\nCo-Authored-By: X <x@y>\n"
+    assert rules.parse_trailers(body) == {"job": job, "desk-order": order}
+
+
+def test_parse_trailers_ignores_garbage():
+    assert rules.parse_trailers(None) == {}
+    assert rules.parse_trailers("") == {}
+    assert rules.parse_trailers("Job: not-a-uuid\nDesk-Order:\n job: x") == {}
+    job = str(uuid.uuid4())
+    assert rules.parse_trailers(f"text Job: {job} inline") == {}       # must start the line
+    assert rules.parse_trailers(f"job:   {job.upper()}  ") == {"job": job}
+
+
+def test_week_overhead_ok():
+    assert rules.week_overhead_ok(39.99, 40.0)
+    assert not rules.week_overhead_ok(40.0, 40.0)
+    assert not rules.week_overhead_ok(5.0, 0.0)
+
+
+@pytest.mark.parametrize("kw, expected", [
+    (dict(paused=True, queue_depth=20, wakes_today=9, overhead_ok=False),
+     (False, "claude window paused")),
+    (dict(paused=False, queue_depth=8, wakes_today=9, overhead_ok=False),
+     (False, "queue is busy")),
+    (dict(paused=False, queue_depth=7, wakes_today=6, overhead_ok=False),
+     (False, "daily wake cap reached")),
+    (dict(paused=False, queue_depth=0, wakes_today=5, overhead_ok=False),
+     (False, "weekly desk budget used")),
+    (dict(paused=False, queue_depth=7, wakes_today=5, overhead_ok=True), (True, "")),
+])
+def test_may_system_wake(kw, expected):
+    assert rules.may_system_wake(cap=6, **kw) == expected
+
+
+@pytest.mark.parametrize("payload, expected", [
+    (None, False), ({}, False), ({"desk": None}, False), ({"desk": "pm"}, False),
+    ({"desk": {}}, False), ({"desk": {"role": "pm"}}, True),
+    ({"project_slug": "atlas"}, False),
+])
+def test_is_desk_job(payload, expected):
+    assert rules.is_desk_job(payload) is expected
