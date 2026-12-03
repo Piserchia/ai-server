@@ -91,7 +91,7 @@ and strips a `desk` payload key.
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
 - The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
 - Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.
-- An open owner action of severity `high` is told to the owner by Telegram once, ever (`needs_you_alert` event per card); several share one message; two messages are at least ten minutes apart. Manager-written text in that message is made untappable (`rules._alert_plain`): no addresses, no `/commands`, no `@names`. The only link is the Desk's own.
+- An open owner action of severity `high` is told to the owner by Telegram once, ever (`needs_you_alert` event per card); several share one message; two messages are at least ten minutes apart. Manager-written text in that message is made untappable (`rules._alert_plain`): format characters dropped, a zero-width space after EVERY `/ @ # $ .` (unconditional — Telegram deletes some characters before it looks for commands and links, so checking the neighbour is not enough). The only link is the Desk's own. "Told" means queued in the outbox (the mark carries `notice_id`); the ten-minute gap is per runner process.
 
 ## Owner items (prepared, not done by any agent)
 

@@ -332,7 +332,12 @@ async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickStat
     been told about yet (spec §5.9). Every card is told once, ever: the mark
     is a `rules.ALERT_EVENT` row. Several cards share one message, and two
     messages are at least ALERT_GAP_S apart, so a briefing that raises five
-    urgent cards is not five buzzes. Returns how many cards were told."""
+    urgent cards is not five buzzes. Returns how many cards were told.
+
+    "Told" means QUEUED in the outbox: the mark names the notice row
+    (`data.notice_id`), and a notice the outbox later gives up on (five
+    attempts) is not re-sent. The gap is per runner process: a restart
+    forgets it, the marks it does not."""
     if not settings.desk_alerts_enabled:
         return 0
     if state.last_alert is not None and \
@@ -349,11 +354,13 @@ async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickStat
     text = rules.alert_text([(desks[i.desk_id].label, i) for i in due],
                             base_url=settings.desk_public_url)
     notice = build_ops_notice(kind="desk_needs_you", severity="warn", text=text)
-    if await enqueue_notice(notice) is None:
+    notice_id = await enqueue_notice(notice)
+    if notice_id is None:
         return 0                    # not queued: the next tick tries again
     state.last_alert = now
     for item in due:
-        await store.log_event(item.desk_id, "tick", rules.ALERT_EVENT, item_id=item.id)
+        await store.log_event(item.desk_id, "tick", rules.ALERT_EVENT, item_id=item.id,
+                              data={"notice_id": str(notice_id)})
     return len(due)
 
 

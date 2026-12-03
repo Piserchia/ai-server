@@ -24,12 +24,26 @@ the owner. A card title is written by a manager that reads untrusted text
 would give that text a one-tap path to the bot, and a believable link under
 a "needs you" header.
 
-`rules._alert_plain` therefore drops any address with a scheme and puts a
-zero-width space after a leading `/ @ # $` and after a dot between two word
-characters. The only link in an alert is the one the tick builds from
-`DESK_PUBLIC_URL`, the desk id and the card id. Any future producer that puts
-agent-written text into a notice needs the same treatment; the outbox does
-not do it for you.
+`rules._alert_plain` therefore (1) collapses whitespace and drops invisible
+format and control characters, (2) replaces an address with a scheme by a
+marker, and (3) puts a zero-width space after EVERY `/ @ # $ .`, with no look
+at the neighbouring character. The first version only broke a sigil that was
+followed by a word character, and review found the hole: Telegram deletes
+U+202A-202E, U+030A, U+0333 and U+033F before it looks for entities, so
+`/<U+202E>resume` passed the filter and arrived as a tappable `/resume`
+(which lifts the quota pause in one tap). `_tg://...` glued to a word
+character and `evil<U+FE0F>.com` got through the same way. The reviewer
+checked the unconditional rule against a port of TDLib's parser (zero leaks
+over 400,000 fuzz strings); nobody sent a live message, so client behaviour
+is inferred from that source.
+
+Not covered: phone numbers, bank-card numbers and TON addresses, which
+Telegram also makes tappable. None of them sends anything to the bot.
+
+The only link in an alert is the one the tick builds from `DESK_PUBLIC_URL`,
+the desk id and the card id. Any future producer that puts agent-written
+text into a notice needs the same treatment; the outbox does not do it for
+you.
 
 ## 2026-12-02 — Running the opt-in database tests safely
 

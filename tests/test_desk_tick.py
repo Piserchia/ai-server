@@ -323,6 +323,24 @@ async def test_an_alert_that_could_not_be_queued_is_tried_again(world):
     assert out["alerts"] == 1 and len(_alert_marks(world)) == 1
 
 
+async def test_an_urgent_card_on_a_desk_that_no_longer_exists_is_skipped(world):
+    state, now = await _started(world)
+    await _urgent(world, desk_id="retired-desk", title="Orphan")
+    await _urgent(world, title="Still here")
+    out = await tick.tick_once(now + timedelta(seconds=60), state)
+    assert out["alerts"] == 1 and "errors" not in out
+    assert "Still here" in world.notices[0].body and "Orphan" not in world.notices[0].body
+
+
+async def test_an_alert_mark_names_the_notice_it_went_out_in(world):
+    state, now = await _started(world)
+    await _urgent(world)
+    await tick.tick_once(now + timedelta(seconds=60), state)
+    mark = next(e for e in world.events
+                if e.event == "needs_you_alert" and e.desk_id == "atlas")
+    assert uuid.UUID(mark.data["notice_id"])
+
+
 async def test_alerts_can_be_switched_off(world, monkeypatch):
     monkeypatch.setattr(settings, "desk_alerts_enabled", False)
     out = await tick.tick_once(_now(), TickState())

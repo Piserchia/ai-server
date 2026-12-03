@@ -12,6 +12,7 @@ Spec: docs/superpowers/specs/2026-12-02-project-desk-design.md §5.3–§5.5, §
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Sequence
@@ -221,10 +222,12 @@ ALERT_EVENT = "needs_you_alert"     # one desk_events row per card told about
 ALERT_SEVERITY = "high"
 ALERT_MAX_LINES = 6
 
-_SCHEME_LINK = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,15}://\S+")
-_WORD_DOT = re.compile(r"(?<=\w)\.(?=\w)")
-_LEADING_SIGIL = re.compile(r"(?<![\w/])([/@#$])(?=\w)")
+_SCHEME_LINK = re.compile(r"(?i)[a-z][a-z0-9+.-]{0,31}://\S*")
+_ALERT_SIGILS = re.compile(r"[/@#$.]")
 _ZWSP = "\u200b"
+# Unicode categories with no place in one line of a card: format characters
+# (zero-width, bidi overrides, BOM), controls, private use, surrogates.
+_ALERT_DROP = frozenset({"Cf", "Cc", "Co", "Cs"})
 
 
 def needs_alert(item: Any, now: datetime) -> bool:
@@ -236,15 +239,28 @@ def needs_alert(item: Any, now: datetime) -> bool:
 
 
 def _alert_plain(text: Any, limit: int) -> str:
-    """One line of manager-written text made safe for a chat message. Telegram
-    turns addresses, `/commands`, `@names` and `#tags` into things a thumb can
-    tap — and a tapped command is SENT to the bot as the owner. So an address
-    with a scheme is dropped, and a zero-width space breaks the rest. The only
-    link in an alert is the Desk's own."""
+    """One line of manager-written text made safe for a chat message.
+
+    Telegram turns addresses, `/commands`, `@names`, `#tags` and `$TICKERS`
+    into things a thumb can tap, even with no parse mode, and a tapped
+    command is SENT to the bot as the owner. A manager reads untrusted text,
+    so nothing it writes may arrive tappable. Three steps, in this order:
+
+    1. whitespace (newlines included) collapses to single spaces, and
+       invisible format and control characters are dropped;
+    2. an address with a scheme is replaced by a marker (cosmetic: step 3
+       would break it anyway);
+    3. a zero-width space goes after EVERY `/ @ # $ .` — unconditionally.
+       Looking at the neighbouring character is not enough: Telegram deletes
+       some characters (U+202A-202E, U+030A, U+0333, U+033F) before it looks
+       for entities, so `/<deleted>resume` reaches it as `/resume`. Found by
+       review against TDLib's parser, 2026-12-03.
+
+    The only link in an alert is the Desk's own, added by `alert_text`."""
     line = " ".join(str(text or "").split())
+    line = "".join(ch for ch in line if unicodedata.category(ch) not in _ALERT_DROP)
     line = _SCHEME_LINK.sub("[link: see the Desk]", line)
-    line = _LEADING_SIGIL.sub(lambda m: m.group(1) + _ZWSP, line)
-    line = _WORD_DOT.sub("." + _ZWSP, line)
+    line = _ALERT_SIGILS.sub(lambda m: m.group(0) + _ZWSP, line)
     return clip(line, limit) or ""
 
 

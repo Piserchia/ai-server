@@ -15,6 +15,7 @@
 **Why**: as built, nothing told the owner that a card was waiting; they had to open the Desk.
 **Side effects**: the launch card "Put Cloudflare Access in front of the dashboard hostname" is `high`, so the first tick after this deploys sends one message for it. A card is told about once, ever (the mark is a `needs_you_alert` row in `desk_events`); snoozing delays an untold card, it does not re-announce a told one. No message when `DESK_ENABLED=0`.
 **Gotchas discovered**: see `skills/GOTCHAS.md` — manager-written text in a Telegram message must not be tappable.
+**Review (independent, 2026-12-03: "LGTM with fixes")**: the first sanitiser broke a sigil only when a word character followed it; Telegram deletes eight code points before parsing, so `/<U+202E>resume` arrived tappable. Fixed test-first: format characters dropped, zero-width space after every `/ @ # $ .`. Also from that review: the alert mark carries `notice_id`; tests for a newline forging a line, a card on a desk no longer in `desk.yml`, and `$`. Deferred minors: a notice the outbox gives up on is not re-sent; marks are written one transaction per card after the enqueue; link previews are on; `alerted_item_ids` SQL runs only in the opt-in Postgres test; message order is not asserted.
 
 ## 2026-12-02 — Review fix pass (independent whole-branch review: "LGTM with fixes")
 

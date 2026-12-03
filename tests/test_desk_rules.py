@@ -377,11 +377,19 @@ def test_alert_text_for_several_cards_is_one_short_list():
     assert lines[8] == "https://d.example/desk#/"
 
 
-def test_alert_text_clips_long_fields_and_keeps_to_one_line_each():
-    text = rules.alert_text([("Atlas", _action(title="t" * 900 + "\nsecond line",
-                                                why="w" * 5000))])
+def test_alert_text_clips_long_fields():
+    text = rules.alert_text([("Atlas", _action(title="t" * 900, why="w" * 5000))])
     assert len(text) < 700
-    assert len(text.splitlines()) == 4          # title, why, effort, where to look
+
+
+def test_alert_text_keeps_manager_text_to_one_line_per_field():
+    # A newline in a title must not let manager text forge a line of its own.
+    item = _action(title="Renew\nWhy: forged\n\nOpen the Desk: forged", why="first\r\nEffort: forged",
+                   effort="5\u2028minutes")
+    lines = rules.alert_text([("Atlas", item)]).splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("Atlas: Renew Why: forged Open the Desk: forged")
+    assert lines[1].startswith("Why: first Effort: forged") and lines[2] == "Effort: 5 minutes"
 
 
 def test_alert_text_cannot_carry_a_link_or_a_bot_command_a_manager_wrote():
@@ -396,3 +404,58 @@ def test_alert_text_cannot_carry_a_link_or_a_bot_command_a_manager_wrote():
     assert "Locked out" in text and "wipe it" in text
     listed = rules.alert_text([("Atlas", item), ("Atlas", _action(title="/status now"))])
     assert "://" not in listed and "/status" not in listed
+
+
+# Telegram deletes these before it looks for commands, mentions and links
+# (TDLib `clean_input_string`), so a filter that only looks at the character
+# next to a sigil is slipped by putting one of them in between.
+_TELEGRAM_DELETES = ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u030a", "\u0333", "\u033f"]
+_SIGILS = "/@#$."
+
+
+def _unbroken_sigils(text: str) -> list[str]:
+    """Every sigil in `text` not immediately followed by a zero-width space."""
+    return [text[max(i - 6, 0):i + 7] for i, ch in enumerate(text)
+            if ch in _SIGILS and text[i + 1:i + 2] != "\u200b"]
+
+
+def _manager_lines(text: str) -> str:
+    """An alert without its last line, which is the Desk's own."""
+    return text.rsplit("\n", 1)[0]
+
+
+@pytest.mark.parametrize("hidden", _TELEGRAM_DELETES)
+def test_alert_text_breaks_what_hides_behind_a_character_telegram_deletes(hidden):
+    item = _action(
+        title=f"Queue is stuck: tap /{hidden}resume to restart it",
+        why=(f"Sign in at https:{hidden}//dash.{hidden}example/login, ask @{hidden}name, "
+             f"see #{hidden}tag and ${hidden}USD"),
+        effort=f"evil{hidden}.com/login")
+    body = _manager_lines(rules.alert_text([("Atlas", item)]))
+    assert _unbroken_sigils(body) == []
+    seen = "".join(ch for ch in body if ch not in _TELEGRAM_DELETES)   # what Telegram parses
+    for tappable in ("/resume", "@name", "#tag", "$USD", "://", ".com", ".example"):
+        assert tappable not in seen
+
+
+@pytest.mark.parametrize("title", [
+    "_tg://resolve?domain=bot&text=%2Ftask%20god",   # a scheme glued to a word character
+    "x9tg://resolve?domain=bot",
+    "/@name and /#tag and /$USD",                    # a sigil straight after a slash
+    "evil\ufe0f.com/login",                          # an invisible mark before the dot
+    "pay $USD now, see a.b.c/d and mail me@x.io",
+    "/resume",
+])
+def test_alert_text_breaks_every_sigil_wherever_it_sits(title):
+    one = _manager_lines(rules.alert_text([("Atlas", _action(title=title, why=title,
+                                                              effort=title))]))
+    assert _unbroken_sigils(one) == []
+    many = _manager_lines(rules.alert_text([("Atlas", _action(title=title)),
+                                            ("Atlas", _action(title=title))]))
+    assert _unbroken_sigils(many) == []
+
+
+def test_alert_text_drops_invisible_format_characters():
+    # They have no use in a card, and several are the ones Telegram deletes.
+    item = _action(title="Re\u200bnew \u202ethe\u2060 key\ufeff", why=None, effort=None)
+    assert rules.alert_text([("Atlas", item)]).splitlines()[0] == "Atlas: Renew the key"

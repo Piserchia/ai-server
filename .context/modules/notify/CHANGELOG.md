@@ -8,7 +8,7 @@
 **Files changed**: `src/notify/outbox.py` — `desk_needs_you` added to `OPS_NOTICE_KINDS` (so it is delivered in both switch positions, like every out-of-band kind). `src/notify/telegram.py` — its header, `✋ needs you`.
 **Why**: `ops_alert`'s header reads `🚨 ops`, which is wrong for "a manager needs a decision from you". No schema change: `notice_kind` is a plain `varchar(32)`.
 **Side effects**: none for existing kinds. The producer is `src/desk/tick.py`; the body is built by `src/desk/rules.alert_text`.
-**Gotchas discovered**: Telegram makes `/commands`, `@names` and addresses in a plain-text message tappable, and a tapped command is sent to the bot as the owner. A producer that puts agent-written text in a notice must neutralise those first (`rules._alert_plain`).
+**Gotchas discovered**: Telegram makes `/commands`, `@names` and addresses in a plain-text message tappable, and a tapped command is sent to the bot as the owner. A producer that puts agent-written text in a notice must neutralise those first, unconditionally after every `/ @ # $ .` (`rules._alert_plain`; see the desk module's GOTCHAS for why a neighbour check is not enough).
 
 ## 2026-10-29 — `settings_override` header reads "observed", not "refused" (E1)
 
