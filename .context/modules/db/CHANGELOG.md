@@ -2,6 +2,20 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-02 — Migration 009: the Project Desk ledger (eight `desk_*` tables)
+
+**Agent task**: Project Desk phase 1, Task 1 (plan-2026-12-02-project-desk-phase1).
+**Files changed**:
+- `alembic/versions/009_project_desk.py` — creates `desk_managers`, `desk_items`, `desk_work_orders`, `desk_deliveries`, `desk_messages`, `desk_lessons`, `desk_commits`, `desk_events` with their indexes. Additive only: no existing table is altered, no backfill.
+- `src/models.py` — the eight ORM classes (`DeskManager` … `DeskEvent`), partial indexes declared with both `postgresql_where` and `sqlite_where`.
+- `alembic/applied_history.txt` — `009` appended.
+- `tests/test_migrations.py`, `tests/test_desk_models.py` — head is 009; 009 round-trips on SQLite; ORM columns equal the migration's; `test_startup_check_exits_on_a_gap…` now pins `settings.server_root` to the checkout (it read the production install's `alembic/` when `SERVER_ROOT` pointed there and failed for any undeployed migration).
+
+**Why**: the Desk reads a database, never a markdown file (spec §5.3). Work-order and lesson tables are created now so phases 2 and 3 ship no migration.
+
+**Side effects**: none for existing code. `desk_id` is a `desk.yml` key, not a foreign key. All SQL against these tables belongs in `src/desk/store.py`. Rollback: `alembic downgrade -1` on prod first, then remove the file and its history line in one commit.
+
+
 ## 2026-10-29 — audit kinds added by Tier B (recorded here per the whole-branch review)
 
 - `src/audit_log.py` docstring (the audit-kind list this module owns) gained, additively: `provider_refused` + `key`/`file`/`auth_key` and the new kind `settings_override_observed` (E1); `job_cancelled` + `stage` (E3); `result_stamp_failed` (2026-10-28 B3 follow-up); `utility_model_usage` under the synthetic job id `utility` (E7 — `volumes/audit_log/utility.jsonl` is skipped by every JSONL walker because it has no `job_started`, and never ages out of retention; low volume). C14 holds: no existing kind's name or fields changed.
