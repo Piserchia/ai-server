@@ -158,7 +158,7 @@ description: |
 - **Atlas counts as a project here** (`atlas-redeploy` restarts atlas
   services, never the runner) — the project wiring applies.
 - **Server target**: NEVER auto-enqueue a depends_on verify child. Promotion
-  happens when the executor finishes — ~20s BEFORE its detached runner
+  happens when the executor finishes — a few seconds BEFORE its detached runner
   restart — so the child gets picked up and then killed mid-flight (reconcile
   fails it, INV-15). Instead: state in your report that `server-deploy`'s own
   summary + the external heartbeat worker cover the restart, and that

@@ -174,8 +174,10 @@ curl -so /dev/null -w '%{http_code}' --max-time 5 http://localhost:8080/health  
 
 # Detached runner restart. The script waits until no `server-deploy` job is
 # `running` any more (that is: until THIS job has recorded itself), then
-# restarts the runner. It restarts after 4 minutes regardless.
-cd "$SRV" && nohup bash scripts/restart-runner-after-deploy.sh >/dev/null 2>&1 &
+# restarts the runner. It restarts after 4 minutes regardless. Run the line
+# ONCE, exactly as written (the braces matter), and do not re-run it to "check":
+# it prints nothing; its record is volumes/logs/runner-restart.log.
+{ cd "$SRV" && nohup bash scripts/restart-runner-after-deploy.sh; } >/dev/null 2>&1 &
 ```
 
 **This is your last command.** Anything else you want to do or write down —
