@@ -461,6 +461,23 @@ def test_alert_text_drops_invisible_format_characters():
     assert rules.alert_text([("Atlas", item)]).splitlines()[0] == "Atlas: Renew the key"
 
 
+def test_check_note_uses_the_order_note_only_while_work_is_under_way():
+    working = _item(status="working")
+    note = rules.check_note(working, now=NOW, orders_enabled=True, pm_active=True,
+                            order_note="order 1 of 2 running 14 min")
+    assert note == "Not delivered: order 1 of 2 running 14 min"
+    for status in ("needs_owner", "blocked", "delivered", "open"):
+        other = _item(status=status, blocked_on="owner", blocked_reason="see the card")
+        assert "order 1 of 2" not in rules.check_note(
+            other, now=NOW, orders_enabled=True, pm_active=True,
+            order_note="order 1 of 2 running 14 min")
+    planned = _item(status="planned")
+    assert rules.check_note(planned, now=NOW, orders_enabled=True, pm_active=True) == \
+        "Not delivered: asked 2 h ago, planned"
+    assert "not switched on" in rules.check_note(planned, now=NOW, orders_enabled=False,
+                                                 pm_active=True)
+
+
 def test_desk_role_is_read_only_from_a_job_the_desk_created():
     payload = {"desk": {"role": "worker", "desk_id": "atlas", "order_id": "o1"}}
     assert rules.desk_role(payload, "desk") == "worker"

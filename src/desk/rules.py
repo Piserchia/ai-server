@@ -319,7 +319,12 @@ def board_column(item: Any) -> str | None:
     return None
 
 
-def check_note(item: Any, *, now: datetime, orders_enabled: bool, pm_active: bool) -> str:
+SPEND_SOURCE_PREFIX = "desk:spend:"     # an OPEN card with this source_ref = paused for spend
+DELIVERED_CLOSE_DAYS = 7                 # a delivery with no feedback closes its request
+
+
+def check_note(item: Any, *, now: datetime, orders_enabled: bool, pm_active: bool,
+               order_note: str = "") -> str:
     """The tick's answer, in words, to "did I deliver this request? If not,
     why not?" (spec G4). Deterministic: costs no model call."""
     status = item.status
@@ -342,6 +347,9 @@ def check_note(item: Any, *, now: datetime, orders_enabled: bool, pm_active: boo
     if status == "planned" and not orders_enabled:
         return (f"Not delivered: {asked}, planned; building from the Desk is not "
                 f"switched on yet")
+    if order_note and status in ("working", "verifying"):
+        # Phase 2: where its work orders stand (`orders.order_note`).
+        return f"Not delivered: {order_note}"
     words = {"planned": "planned", "working": "working", "verifying": "being checked"}
     return f"Not delivered: {asked}, {words.get(status, status)}"
 

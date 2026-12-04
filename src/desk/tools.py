@@ -640,7 +640,7 @@ async def set_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
 
 _OPEN_NOTE = ("The Desk starts it within a minute, has a separate evaluator check it, and "
               "wakes you when it passes or fails. Do not wait for it in this session.")
-SPEND_SOURCE_PREFIX = "desk:spend:"        # an open card with this source = paused for spend
+SPEND_SOURCE_PREFIX = rules.SPEND_SOURCE_PREFIX
 _MAX_FINDINGS = 12
 
 

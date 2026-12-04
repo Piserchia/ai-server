@@ -39,9 +39,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from src import audit_log
 from src.config import settings
 from src.db import QUEUE_JOBS, redis
-from src.desk import actions, collector, rules, store
+from src.desk import actions, collector, orders, rules, store
 from src.desk.config import load_desks
 from src.desk.store import LedgerUnavailable
 from src.desk.tools import job_desk
@@ -57,6 +58,7 @@ REWAKE_AFTER_S = 180           # an owner message unanswered this long, with no 
 MAX_REWAKES = 3
 STANDUP_EVERY_H = 20
 ALERT_GAP_S = 600           # at least ten minutes between two urgent-card messages
+COLLECT_TIMEOUT_S = 900     # a git collection still running after this is replaced
 _JOB_LOOKBACK = timedelta(days=3)
 
 
@@ -70,6 +72,7 @@ class TickState:
     ledger_down_logged: bool = False
     collect_task: asyncio.Task | None = None      # the collection in flight, if any
     last_alert: datetime | None = None            # when the last urgent-card message went out
+    collect_started: datetime | None = None       # when the collection in flight began
 
 
 def _aware(value: datetime) -> datetime:
@@ -106,6 +109,7 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
             if job.id in seen:
                 continue
             mode = ((job.payload or {}).get("desk") or {}).get("mode")
+            announce = ""
             if job.status == "completed":
                 fields: dict[str, Any] = {"failed_streak": 0}
                 finished = job.completed_at or now
@@ -122,15 +126,17 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
                     # that died has to be said where the owner started it. (A
                     # failed reply is covered by the re-wake below.)
                     error = rules.clip(job.error_message, 200) or "no error was recorded"
-                    await store.add_message(
-                        desk_id, "system",
-                        f"{manager.name}'s {_FAILED_WORDS[mode]} did not finish: {error}. "
-                        f"The session is in the activity feed below.", job_id=job.id)
+                    announce = (f"{manager.name}'s {_FAILED_WORDS[mode]} did not finish: "
+                                f"{error}. The session is in the activity feed below.")
             for key, value in fields.items():
                 setattr(manager, key, value)
             await store.update_manager(manager.id, **fields)
+            # Seen FIRST: if the chat line were written first and this mark
+            # then failed, the same line would be posted again every minute.
             await store.log_event(desk_id, "tick", "pm_job_seen", job_id=job.id,
                                   data={"status": job.status, "mode": mode})
+            if announce:
+                await store.add_message(desk_id, "system", announce, job_id=job.id)
             seen_now += 1
     return seen_now
 
@@ -138,12 +144,23 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
 async def _write_check_notes(managers: dict[str, Any], now: datetime) -> int:
     """Step 4: the answer in words, on every open request."""
     requests = await store.list_items(kinds=["request"], open_only=True, limit=500)
+    by_item: dict[Any, list[Any]] = {}
+    try:
+        for order in await store.list_orders(limit=2000):
+            by_item.setdefault(order.item_id, []).append(order)
+    except LedgerUnavailable:
+        raise
+    except Exception:
+        # The note on a request must not go missing because its orders could
+        # not be listed: it is then written without their detail.
+        logger.exception("desk: orders could not be listed for the check notes")
     notes: list[tuple[Any, str]] = []
     for item in requests:
         manager = managers.get(item.desk_id)
         note = rules.check_note(
-            item, now=now, orders_enabled=False,
-            pm_active=manager is not None and manager.status == "active")
+            item, now=now, orders_enabled=bool(settings.desk_orders_enabled),
+            pm_active=manager is not None and manager.status == "active",
+            order_note=orders.order_note(by_item.get(item.id, []), now))
         stale = item.checked_at is None or \
             (_aware(now) - _aware(item.checked_at)).total_seconds() >= NOTE_REFRESH_S
         if note != item.check_note or stale:
@@ -274,7 +291,8 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     desks = load_desks()
     summary: dict[str, Any] = {"hired": [], "seeded": 0, "collected": None, "seen_jobs": 0,
                                "notes": 0, "rewoken": [], "gave_up": [], "standups": [],
-                               "held": {}, "alerts": 0}
+                               "held": {}, "alerts": 0, "closed": 0,
+                               "orders": {**_NO_ORDERS, "held": {}}}
     errors: list[str] = []
 
     async def step(name: str, work) -> Any:
@@ -298,15 +316,28 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     # Never awaited here — see the module docstring.
     collected = _harvest_collection(state)
     summary["collected"] = collected
+    if (state.collect_task is not None and state.collect_started is not None
+            and (now - state.collect_started).total_seconds() >= COLLECT_TIMEOUT_S):
+        # A collection whose database call hangs would otherwise never be
+        # replaced, and standups (evaluated when one finishes) would stop.
+        logger.warning("desk: git collection still running after %ss; replacing it",
+                       COLLECT_TIMEOUT_S)
+        state.collect_task.cancel()
+        state.collect_task = None
     due = state.last_collect is None or \
         (now - state.last_collect).total_seconds() >= COLLECT_EVERY_S
     if state.collect_task is None and due:
         state.collect_task = asyncio.create_task(
             collector.collect_once(desks), name="desk_collect")
         state.last_collect = now
+        state.collect_started = now
 
     summary["alerts"] = await step(
         "alerts", lambda: _alert_needs_you(desks, now, state)) or 0
+    advanced = await step("orders", lambda: _advance_orders(desks, now))
+    if advanced is not None:
+        summary["orders"] = advanced
+    summary["closed"] = await step("close delivered", lambda: _close_delivered(now)) or 0
 
     listed = await step("managers", store.list_managers)
     if listed is not None:
@@ -325,6 +356,209 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     if errors:
         summary["errors"] = errors
     return summary
+
+
+# ── Work orders: the orchestrator (spec §5.4 step 1) ────────────────────────
+
+_NO_ORDERS: dict[str, Any] = {"started": 0, "evaluating": 0, "passed": 0, "failed": 0,
+                              "cancelled": 0, "held": {}}
+_SPEND_HOLD = "the request is paused for spend until you say whether to continue"
+
+
+async def _set_hold(order: Any, reason: str) -> None:
+    """Say on the order why it has not started, so the board can show it."""
+    if (order.evidence or {}).get("held") != reason:
+        await store.update_order(order.id, {"evidence": {**(order.evidence or {}),
+                                                         "held": reason}})
+
+
+async def _spend_hold(item: Any) -> str | None:
+    """The reason new work on this request is held for spend, or None. Passing
+    the limit raises ONE owner action and parks the request on the owner;
+    whatever is already running finishes."""
+    ref = f"{rules.SPEND_SOURCE_PREFIX}{item.id}"
+    if await store.open_item_by_source(item.desk_id, ref) is not None:
+        return _SPEND_HOLD
+    spent = await store.worker_spend_usd(item.id)
+    limit = float(item.spend_ok_usd or settings.desk_request_pause_usd)
+    if spent <= limit:
+        return None
+    amount = f"${spent:,.2f}"
+    await store.create_item(item.desk_id, "owner_action", {
+        "title": f"This request has cost {amount} list-equivalent so far — continue?",
+        "why": (f"“{rules.clip(item.title, 120)}” has used {amount} of worker sessions at "
+                f"list prices — an estimate of subscription use, never a bill — which is "
+                f"past its ${limit:,.2f} limit."),
+        "unblocks": "the rest of that request's work orders",
+        "question": "Keep building it, or stop here?",
+        "effort": "1 min", "severity": "normal", "source": "tick", "source_ref": ref,
+        "parent_id": item.id,
+    }, created_by="tick")
+    await store.update_item(item.id, {
+        "status": "needs_owner", "blocked_on": "owner",
+        "blocked_reason": (f"it has cost {amount} list-equivalent so far; waiting for you "
+                           f"to say whether to continue")})
+    await store.log_event(item.desk_id, "tick", "request_paused_for_spend", item_id=item.id,
+                          data={"spent_usd_list": round(spent, 4), "limit_usd_list": limit})
+    return _SPEND_HOLD
+
+
+async def _start_worker(order: Any, step: orders.Step) -> bool:
+    """queued → running, running → running (a retry), or evaluating → running
+    with the next round (the fix round). The status is claimed with a guarded
+    update BEFORE the job exists, so one step is never performed twice."""
+    previous, previous_round = order.status, order.round
+    fields: dict[str, Any] = {
+        "status": "running",
+        "evidence": {k: v for k, v in (order.evidence or {}).items() if k != "held"}}
+    if previous == "evaluating":
+        fields["round"] = previous_round + 1
+    claimed = await store.update_order(order.id, fields, expect_status=previous)
+    if claimed is None:
+        return False
+    try:
+        await actions.enqueue_order_job(claimed, role="worker", findings=step.findings)
+    except actions.WakeFailed:
+        await store.update_order(order.id, {"status": previous, "round": previous_round},
+                                 expect_status="running")
+        return False
+    return True
+
+
+async def _start_evaluator(order: Any, step: orders.Step, worker_job: Any) -> bool:
+    previous = order.status
+    evidence = dict(order.evidence or {})
+    if step.action == "start_evaluator":
+        try:
+            events = audit_log.read(str(order.job_id))
+        except Exception:
+            logger.exception("desk: worker audit log unreadable for order %s",
+                             str(order.id)[:8])
+            events = []
+        evidence.update(orders.evidence_from_audit(events))
+        evidence["review_outcome"] = getattr(worker_job, "review_outcome", None)
+        evidence.pop("held", None)
+    claimed = await store.update_order(order.id, {"status": "evaluating", "evidence": evidence},
+                                       expect_status=previous)
+    if claimed is None:
+        return False
+    try:
+        await actions.enqueue_order_job(claimed, role="evaluator")
+    except actions.WakeFailed:
+        await store.update_order(order.id, {"status": previous}, expect_status="evaluating")
+        return False
+    return True
+
+
+async def _finish_order(order: Any, step: orders.Step, now: datetime) -> bool:
+    status = "passed" if step.action == "pass" else "failed"
+    previous, round_ = order.status, order.round
+    jobs = await store.get_jobs([e.get("job") for e in (order.job_ids or []) if e.get("job")])
+    cost = round(sum(float(j.cost_usd_list or 0) for j in jobs.values()), 4)
+    evidence = dict(order.evidence or {})
+    if status == "failed":
+        evidence["failed_reason"] = step.reason
+    done = await store.update_order(
+        order.id, {"status": status, "finished_at": now, "cost_usd_list": cost,
+                   "evidence": evidence}, expect_status=previous)
+    if done is None:
+        return False
+    await store.log_event(order.desk_id, "tick", f"order_{status}", item_id=order.item_id,
+                          order_id=order.id,
+                          data={"order_id": str(order.id), "round": round_,
+                                "reason": step.reason, "cost_usd_list": cost})
+    return True
+
+
+async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Move every open work order one step: start its worker, hand a finished
+    worker to the evaluator, act on a verdict, retry a job that was killed
+    from outside. `orders.next_step` decides; this performs. Pure
+    bookkeeping: no model is called here."""
+    out: dict[str, Any] = {**_NO_ORDERS, "held": {}}
+    if not settings.desk_orders_enabled:
+        return out
+    open_orders = await store.list_orders(open_only=True, limit=500)
+    if not open_orders:
+        return out
+    paused = bool((await quota.is_paused())[0])
+    day_start = _aware(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    cap = int(settings.desk_worker_jobs_per_day)
+    started_today: dict[str, int] = {}
+    by_item: dict[Any, list[Any]] = {}
+    for order in open_orders:
+        by_item.setdefault(order.item_id, []).append(order)
+
+    for item_id, group in by_item.items():
+        item = await store.get_item(item_id)
+        if item is None or not rules.is_open(item.status) or order_desk_gone(group, desks):
+            why = "the request was removed" if item is None else f"the request is {item.status}"
+            for order in group:
+                if await actions.cancel_order(order, reason=why, actor="tick") is not None:
+                    out["cancelled"] += 1
+            continue
+        status_of = {str(o.id): o.status for o in await store.list_orders(item_id=item_id)}
+        spend_hold = await _spend_hold(item)
+        jobs = await store.get_jobs(
+            [j for o in group for j in (o.job_id, o.eval_job_id) if j])
+        for order in group:
+            deps = [status_of.get(str(d)) for d in (order.depends_on or [])]
+            step = orders.next_step(
+                order,
+                worker_job=jobs.get(order.job_id) if order.job_id else None,
+                eval_job=jobs.get(order.eval_job_id) if order.eval_job_id else None,
+                deps_passed=all(s == "passed" for s in deps),
+                deps_failed=any(s in ("failed", "cancelled") for s in deps))
+            if step.action in ("start_worker", "retry_worker"):
+                if order.desk_id not in started_today:
+                    started_today[order.desk_id] = await store.worker_jobs_since(
+                        order.desk_id, day_start)
+                hold = None
+                if paused:
+                    hold = "the Claude window is paused"
+                elif spend_hold:
+                    hold = spend_hold
+                elif started_today[order.desk_id] >= cap:
+                    hold = (f"this desk has started {cap} worker job{'' if cap == 1 else 's'} "
+                            f"today, which is the daily limit")
+                if hold:
+                    out["held"][str(order.id)] = hold
+                    await _set_hold(order, hold)
+                elif await _start_worker(order, step):
+                    out["started"] += 1
+                    started_today[order.desk_id] += 1
+            elif step.action in ("start_evaluator", "retry_evaluator"):
+                if await _start_evaluator(order, step, jobs.get(order.job_id)):
+                    out["evaluating"] += 1
+            elif step.action in ("pass", "fail"):
+                if await _finish_order(order, step, now):
+                    out["passed" if step.action == "pass" else "failed"] += 1
+        # When every order of a request has passed, the manager checks it as a whole.
+        live = [o for o in await store.list_orders(item_id=item_id) if o.status != "cancelled"]
+        if live and all(o.status == "passed" for o in live) and item.status == "working":
+            await store.update_item(item_id, {"status": "verifying"})
+    return out
+
+
+def order_desk_gone(group: list[Any], desks: dict[str, Any]) -> bool:
+    """An order whose desk is no longer in desk.yml has nobody to answer for it."""
+    return any(order.desk_id not in desks for order in group)
+
+
+async def _close_delivered(now: datetime) -> int:
+    """A delivered request the owner gave no feedback on for
+    `rules.DELIVERED_CLOSE_DAYS` days is closed (spec §5.6). A thumbs-up closes
+    it at once and a thumbs-down reopens it, so "still delivered" means "no
+    feedback"."""
+    cutoff = _aware(now) - timedelta(days=rules.DELIVERED_CLOSE_DAYS)
+    closed = 0
+    for item in await store.list_items(kinds=["request"], open_only=True, limit=500):
+        if item.status == "delivered" and _aware(item.updated_at) <= cutoff:
+            await store.update_item(item.id, {"status": "closed"})
+            await store.log_event(item.desk_id, "tick", "request_closed_no_feedback",
+                                  item_id=item.id)
+            closed += 1
+    return closed
 
 
 async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickState) -> int:
@@ -377,7 +611,8 @@ async def desk_loop(shutdown: asyncio.Event) -> None:
             summary = await tick_once(datetime.now(timezone.utc), state)
             state.ledger_down_logged = False
             if any(summary.get(k) for k in ("hired", "seeded", "rewoken", "gave_up",
-                                            "standups", "held", "alerts")):
+                                            "standups", "held", "alerts", "closed")) \
+                    or any(summary["orders"].values()):
                 logger.info("desk tick: %s", {k: v for k, v in summary.items() if v})
         except LedgerUnavailable:
             if not state.ledger_down_logged:

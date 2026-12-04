@@ -163,7 +163,8 @@ class FakeStore:
             acceptance=None, plan=None, steps=None, question=None, answer=None, why=None,
             unblocks=None, effort=None, severity="normal", source="pm", source_ref=None,
             parent_id=None, check_note=None, checked_at=None, unproductive_wakes=0,
-            next_wake_at=None, snoozed_until=None, as_of=now, created_by=created_by,
+            next_wake_at=None, snoozed_until=None, spend_ok_usd=None, as_of=now,
+            created_by=created_by,
             created_at=now, updated_at=now, closed_at=None)
         base.update({k: v for k, v in fields.items() if k in base and k not in (
             "id", "desk_id", "kind", "created_by", "created_at", "updated_at", "as_of",

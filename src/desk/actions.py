@@ -278,6 +278,36 @@ async def cancel_order(order: Any, *, reason: str, actor: str) -> Any | None:
     return updated
 
 
+async def approve_spend(card_id: Any) -> DeskItem:
+    """The owner says a request that passed its spend limit may go on: the
+    limit moves to what it has spent so far plus one more step, the question
+    is closed and the request goes back to work."""
+    _require_enabled()
+    try:
+        card = await store.get_item(uuid.UUID(str(card_id)))
+    except ValueError:
+        card = None
+    if card is None:
+        raise NotFound("There is no such card.")
+    if (card.kind != "owner_action" or not rules.is_open(card.status) or not card.parent_id
+            or not str(card.source_ref or "").startswith(rules.SPEND_SOURCE_PREFIX)):
+        raise ActionRefused("That card is not an open spend question.")
+    request = await store.get_item(card.parent_id)
+    if request is None:
+        raise NotFound("The request this was about is gone.")
+    spent = await store.worker_spend_usd(request.id)
+    allowance = round(spent + float(settings.desk_request_pause_usd), 4)
+    fields: dict[str, Any] = {"spend_ok_usd": allowance}
+    if request.status == "needs_owner":
+        fields.update(status="working", blocked_on=None, blocked_reason=None)
+    await store.update_item(request.id, fields)
+    updated = await store.update_item(card.id, {"status": "approved"})
+    await store.log_event(card.desk_id, "owner", "owner_approve_spend", item_id=request.id,
+                          data={"spent_usd_list": round(spent, 4),
+                                "allowed_usd_list": allowance})
+    return updated or card
+
+
 async def request_intake(desk_id: str) -> Job | None:
     """The owner asks the desk's PM to read the project from scratch."""
     _require_enabled()
@@ -411,6 +441,10 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
 
     updated = await store.update_item(key, fields) if fields else item
     await store.log_event(item.desk_id, "owner", f"owner_{action}", item_id=key)
+    if action == "cancel" and item.kind == "request":
+        # Its work orders stop with it, and so do their live jobs.
+        for order in await store.list_orders(item_id=key, open_only=True):
+            await cancel_order(order, reason="the owner cancelled the request", actor="owner")
 
     # Tell the PM in the chat, where the owner can see what was said for them.
     if action == "answer":

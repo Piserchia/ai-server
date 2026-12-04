@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 7: the tick advances work orders
+
+**Agent task**: Project Desk phase 2, plan task 7 (and phase 1's deferred minors 14 and 16, which sit in the same file).
+**Files changed**: `src/desk/tick.py` (`_advance_orders`, `_start_worker`, `_start_evaluator`, `_finish_order`, `_spend_hold`, `_close_delivered`; `COLLECT_TIMEOUT_S`; check notes with order progress), `src/desk/rules.py` (`check_note(order_note=)`, `SPEND_SOURCE_PREFIX`, `DELIVERED_CLOSE_DAYS`), `src/desk/orders.py` (`order_note` says why a queued order is held), `src/desk/actions.py` (`approve_spend`; cancelling a request cancels its orders), tests.
+**Why**: the orchestrator is the part of "did I deliver the last request?" that costs nothing: it runs every minute, moves each order one step and writes where things stand in words.
+**Side effects**: the tick now reads a finished worker's audit log (once, when it hands the order to the evaluator) and asks `quota.is_paused` on every tick that has open orders. The check note of a `planned` request no longer says building "is not switched on" while `DESK_ORDERS_ENABLED=1`. Minor 14: a git collection still running after 15 minutes is cancelled and replaced. Minor 16: a failed briefing is marked seen before its chat line is written.
+**Gotchas discovered**: a row-like that the fake store mutates in place and the real store returns fresh must have its `status` and `round` read into locals BEFORE the guarded update — otherwise the "put it back" path uses the new values and the tests still pass against the fake.
+
 ## 2026-12-04 — Phase 2, task 6: the order tools and the evaluator's verdict
 
 **Agent task**: Project Desk phase 2, plan task 6.

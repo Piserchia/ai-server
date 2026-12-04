@@ -362,5 +362,6 @@ def order_note(orders: Sequence[Any], now: datetime) -> str:
                             and str(order.id) in [str(d) for d in (other.depends_on or [])]),
                            None)
             return f"{note}; order {waiting} waits on it" if waiting else note
-    first = next(n for n, o in numbered if o.status == "queued")
-    return f"order {first} of {total} waiting to start"
+    first, order = next((n, o) for n, o in numbered if o.status == "queued")
+    held = (getattr(order, "evidence", None) or {}).get("held")
+    return f"order {first} of {total} waiting to start" + (f" ({held})" if held else "")

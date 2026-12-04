@@ -288,5 +288,9 @@ def test_order_note_words():
     assert orders.order_note([_row("passed")], NOW) == "the order passed; being checked"
     assert orders.order_note([_row("evaluating", 3)], NOW) == "order 1 of 1 being evaluated 3 min"
     assert orders.order_note([_row("queued")], NOW) == "order 1 of 1 waiting to start"
+    held = _row("queued")
+    held.evidence = {"held": "the Claude window is paused"}
+    assert orders.order_note([held], NOW) == \
+        "order 1 of 1 waiting to start (the Claude window is paused)"
     assert orders.order_note([_row("cancelled")], NOW) == "all orders were cancelled"
     assert orders.order_note([], NOW) == ""
