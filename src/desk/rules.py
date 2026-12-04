@@ -87,6 +87,20 @@ def is_desk_job(payload: dict | None, created_by: str | None) -> bool:
 # ── Text ────────────────────────────────────────────────────────────────────
 
 
+DESK_ROLES: tuple[str, ...] = ("pm", "worker", "evaluator")
+OVERHEAD_ROLES: tuple[str, ...] = ("pm", "evaluator")   # what the weekly budget counts
+
+
+def desk_role(payload: dict | None, created_by: str | None) -> str | None:
+    """The role of a job the Desk created (`pm`, `worker`, `evaluator`), or
+    None when it is not a desk job. A payload from anywhere else proves
+    nothing (see `is_desk_job`)."""
+    if not is_desk_job(payload, created_by):
+        return None
+    role = (payload or {}).get("desk", {}).get("role")
+    return role if role in DESK_ROLES else None
+
+
 def clip(text: str | None, limit: int) -> str | None:
     """Strip; None for empty; cut to `limit` characters ending in an ellipsis."""
     if text is None:

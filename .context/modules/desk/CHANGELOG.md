@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 2: migration 010 and the work-order store
+
+**Agent task**: Project Desk phase 2, plan task 2.
+**Files changed**: `alembic/versions/010_desk_orders.py` (new), `alembic/applied_history.txt`, `src/models.py` (`DeskWorkOrder.model`, `DeskItem.spend_ok_usd`, indexes), `src/desk/store.py` (order CRUD and queries), `src/desk/rules.py` (`desk_role`, `DESK_ROLES`, `OVERHEAD_ROLES`), `tests/desk_fakes.py`, `tests/test_desk_models.py`, `tests/test_migrations.py`, `tests/test_desk_store_pg.py`, `tests/test_desk_rules.py`.
+**Why**: orders need to be found from a job (`order_for_job`), advanced without two ticks doing the same step (`update_order(expect_status=)`), and costed per request (`worker_spend_usd`).
+**Side effects**: `desk_overhead_usd` now counts by ROLE (managers and evaluators), not by kind `pm`; a worker's cost belongs to its request. Until evaluators exist the number is the same as before.
+**Gotchas discovered**: `pgtest … tests/test_migrations.py` needs `-k "not configured_db"`: `test_configured_db_current_revision_has_a_script` reads the configured database, which under `pgtest` is the throwaway name that does not exist.
+
 ## 2026-12-04 — Phase 2, task 1: the pure work-order rules
 
 **Agent task**: Project Desk phase 2 ("Ask → delivered"), plan `docs/superpowers/plans/2026-12-04-project-desk-phase2.md`, task 1. Owner go-ahead for phase 2: 2026-12-04.

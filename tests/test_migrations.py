@@ -180,12 +180,13 @@ def pre_007_engine():
         engine.dispose()
 
 
-def test_head_is_009_revising_008():
-    # Retargeted from "head is 008 revising 007" when the Project Desk ledger
-    # (plan-2026-12-02-project-desk-phase1, Task 1) landed 009 on top of 008.
+def test_head_is_010_revising_009():
+    # Retargeted from "head is 009 revising 008" when the Project Desk's work
+    # orders (plan-2026-12-04-project-desk-phase2, Task 2) landed 010.
     from alembic.script import ScriptDirectory
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_current_head() == "009"
+    assert script.get_current_head() == "010"
+    assert script.get_revision("010").down_revision == "009"
     assert script.get_revision("009").down_revision == "008"
     assert script.get_revision("008").down_revision == "007"
     assert script.get_revision("007").down_revision == "006"
@@ -620,8 +621,8 @@ def test_applied_history_ends_at_current_head():
     from alembic.script import ScriptDirectory
     script = ScriptDirectory.from_config(_alembic_config())
     history = _applied_history()
-    assert history[-1] == script.get_current_head() == "009"
-    assert history == ["001", "002", "003", "004", "005", "006", "007", "008", "009"]
+    assert history[-1] == script.get_current_head() == "010"
+    assert history == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"]
 
 
 # ── Layer 1d (E8, 2026-10-29): the runner-startup check against the LIVE row ──
@@ -633,9 +634,10 @@ def test_applied_history_ends_at_current_head():
 
 def test_migration_gap_pure():
     from src.runner.main import migration_gap
-    msg = migration_gap("010", {"001", "002", "003", "004", "005", "006", "007", "008", "009"})
-    assert msg and "010" in msg and "downgrade -1" in msg and "possible_bad_rollback" in msg
-    assert migration_gap("009", set(_disk_chain())) is None
+    msg = migration_gap("011", {"001", "002", "003", "004", "005", "006", "007", "008", "009",
+                                "010"})
+    assert msg and "011" in msg and "downgrade -1" in msg and "possible_bad_rollback" in msg
+    assert migration_gap("010", set(_disk_chain())) is None
 
 
 @pytest.mark.parametrize("value", [None, "", "  "])

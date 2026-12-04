@@ -65,6 +65,7 @@ class FakeStore:
         self.commits: list[SimpleNamespace] = []
         self.events: list[SimpleNamespace] = []
         self.jobs: list[Any] = []
+        self.orders: list[SimpleNamespace] = []
         self.down = False            # True → every call raises LedgerUnavailable
 
     # ── test helpers ────────────────────────────────────────────────────────
@@ -353,11 +354,101 @@ class FakeStore:
                 and self._desk_of(j) == desk_id]
         return sorted(rows, key=lambda j: (j.completed_at or j.created_at, j.created_at))
 
+    @staticmethod
+    def _role(job) -> str | None:
+        return rules.desk_role(job.payload, getattr(job, "created_by", None))
+
     async def desk_overhead_usd(self, since) -> float:
         self._check()
         return float(sum((j.cost_usd_list or 0) for j in self.jobs
-                         if j.kind in rules.DESK_KINDS and j.created_at >= since
-                         and getattr(j, "created_by", None) == rules.DESK_CREATED_BY))
+                         if j.created_at >= since and self._role(j) in rules.OVERHEAD_ROLES))
+
+    async def get_jobs(self, job_ids) -> dict:
+        self._check()
+        wanted = {_uuid(j) for j in job_ids if j}
+        return {j.id: j for j in self.jobs if j.id in wanted}
+
+    async def worker_jobs_since(self, desk_id, since) -> int:
+        self._check()
+        return sum(1 for j in self.jobs if j.created_at >= since
+                   and self._role(j) == "worker" and self._desk_of(j) == desk_id)
+
+    async def worker_spend_usd(self, item_id) -> float:
+        self._check()
+        ids = {_uuid(e["job"]) for o in self.orders if o.item_id == _uuid(item_id)
+               for e in (o.job_ids or []) if e.get("role") == "worker"}
+        return float(sum((j.cost_usd_list or 0) for j in self.jobs if j.id in ids))
+
+    async def recent_pm_outcomes(self, desk_id, limit=3) -> list:
+        self._check()
+        rows = [j for j in self.jobs if self._role(j) == "pm" and self._desk_of(j) == desk_id
+                and j.status in ("completed", "failed") and j.completed_at is not None]
+        rows.sort(key=lambda j: j.completed_at, reverse=True)
+        return [j.status for j in rows[:limit]]
+
+    # ── work orders ─────────────────────────────────────────────────────────
+    async def create_order(self, desk_id, item_id, fields):
+        self._check()
+        now = _now()
+        base = dict(id=uuid.uuid4(), desk_id=desk_id, item_id=_uuid(item_id), kind="pm-worker",
+                    lane="claude", title=None, brief=None, acceptance=None, evaluator=None,
+                    eval_focus=None, status="queued", round=1, max_rounds=2, job_id=None,
+                    eval_job_id=None, job_ids=None, model=None, verdict=None, findings=None,
+                    evidence=None, depends_on=None, cost_usd_list=None, created_at=now,
+                    updated_at=now, finished_at=None)
+        base.update({k: v for k, v in fields.items()
+                     if k in base and k not in ("id", "desk_id", "item_id", "created_at")})
+        order = SimpleNamespace(**base)
+        self.orders.append(order)
+        return order
+
+    async def get_order(self, order_id):
+        self._check()
+        try:
+            key = _uuid(order_id)
+        except (ValueError, TypeError):
+            return None
+        return next((o for o in self.orders if o.id == key), None)
+
+    async def list_orders(self, *, desk_id=None, item_id=None, open_only=False, limit=200):
+        self._check()
+        rows = [o for o in self.orders
+                if (desk_id is None or o.desk_id == desk_id)
+                and (item_id is None or o.item_id == _uuid(item_id))
+                and (not open_only or o.status in ("queued", "running", "evaluating"))]
+        return sorted(rows, key=lambda o: o.created_at)[:limit]
+
+    async def update_order(self, order_id, fields, *, expect_status=None):
+        self._check()
+        order = await self.get_order(order_id)
+        if order is None or (expect_status is not None and order.status != expect_status):
+            return None
+        for k, v in fields.items():
+            if hasattr(order, k) and k not in ("id", "desk_id", "item_id", "created_at"):
+                setattr(order, k, v)
+        order.updated_at = _now()
+        return order
+
+    async def order_for_job(self, job_id):
+        self._check()
+        key = str(_uuid(job_id))
+        return next((o for o in self.orders
+                     if any(str(e.get("job")) == key for e in (o.job_ids or []))), None)
+
+    async def commits_for_order(self, desk_id, order_id, job_ids):
+        self._check()
+        marks = [f"desk-order: {order_id}".lower()] + [f"job: {j}".lower() for j in job_ids]
+        rows = [c for c in self.commits if c.desk_id == desk_id
+                and any(m in (c.body or "").lower() for m in marks)]
+        return sorted(rows, key=lambda c: c.committed_at, reverse=True)
+
+    async def set_delivery_feedback(self, delivery_id, value, note, now):
+        self._check()
+        delivery = await self.get_delivery(delivery_id)
+        if delivery is None:
+            return None
+        delivery.feedback, delivery.feedback_note, delivery.feedback_at = value, note, now
+        return delivery
 
     # ── roll-ups ────────────────────────────────────────────────────────────
     async def counts_by_desk(self, since):

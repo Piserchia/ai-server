@@ -459,3 +459,15 @@ def test_alert_text_drops_invisible_format_characters():
     # They have no use in a card, and several are the ones Telegram deletes.
     item = _action(title="Re\u200bnew \u202ethe\u2060 key\ufeff", why=None, effort=None)
     assert rules.alert_text([("Atlas", item)]).splitlines()[0] == "Atlas: Renew the key"
+
+
+def test_desk_role_is_read_only_from_a_job_the_desk_created():
+    payload = {"desk": {"role": "worker", "desk_id": "atlas", "order_id": "o1"}}
+    assert rules.desk_role(payload, "desk") == "worker"
+    assert rules.desk_role({"desk": {"role": "evaluator"}}, "desk") == "evaluator"
+    assert rules.desk_role({"desk": {"role": "pm"}}, "desk") == "pm"
+    assert rules.desk_role(payload, "dispatch-mcp") is None          # a forged payload
+    assert rules.desk_role({"desk": {"role": "owner"}}, "desk") is None
+    assert rules.desk_role({"desk": {}}, "desk") is None
+    assert rules.desk_role(None, "desk") is None
+    assert rules.OVERHEAD_ROLES == ("pm", "evaluator")

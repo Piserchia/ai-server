@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Sequence, TypeVar
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -32,6 +32,7 @@ from src.models import (
     DeskItem,
     DeskManager,
     DeskMessage,
+    DeskWorkOrder,
     Job,
     JobStatus,
     utcnow,
@@ -46,8 +47,14 @@ _ITEM_FIELDS = frozenset({
     "title", "body", "status", "blocked_on", "blocked_reason", "acceptance", "plan",
     "steps", "question", "answer", "why", "unblocks", "effort", "severity", "source",
     "source_ref", "parent_id", "check_note", "checked_at", "unproductive_wakes",
-    "next_wake_at", "snoozed_until",
+    "next_wake_at", "snoozed_until", "spend_ok_usd",
 })
+_ORDER_FIELDS = frozenset({
+    "kind", "lane", "title", "brief", "acceptance", "evaluator", "eval_focus", "status",
+    "round", "max_rounds", "job_id", "eval_job_id", "job_ids", "model", "verdict", "findings",
+    "evidence", "depends_on", "cost_usd_list", "finished_at",
+})
+_ORDER_OPEN = ("queued", "running", "evaluating")
 _MANAGER_FIELDS = frozenset({
     "name", "persona", "model", "status", "brief", "playbook", "fired_at", "fire_reason",
     "last_intake_at", "last_standup_at", "last_retro_at", "failed_streak",
@@ -535,16 +542,179 @@ async def latest_pm_jobs(desk_id: str, since: datetime) -> list[Job]:
     return [j for j in rows if _job_desk_id(j) == desk_id]
 
 
+async def _desk_jobs(s, since: datetime | None = None) -> list[Job]:
+    """Jobs the Desk created (optionally since `since`), newest first. Role and
+    desk are read from the payload in Python, as everywhere in this module:
+    there are few of these rows and no JSON path to keep portable."""
+    stmt = select(Job).where(Job.created_by == rules.DESK_CREATED_BY)
+    if since is not None:
+        stmt = stmt.where(Job.created_at >= since)
+    return list((await s.execute(stmt.order_by(Job.created_at.desc()))).scalars())
+
+
 @_ledger
 async def desk_overhead_usd(since: datetime) -> float:
-    """List-equivalent cost of the project office's own sessions since `since`."""
+    """List-equivalent cost of the project office's OWN sessions since `since`:
+    managers and evaluators (`rules.OVERHEAD_ROLES`). A worker's cost belongs
+    to the request it works on (`worker_spend_usd`)."""
     async with async_session() as s:
+        jobs = await _desk_jobs(s, since)
+    return float(sum(float(j.cost_usd_list or 0) for j in jobs
+                     if rules.desk_role(j.payload, j.created_by) in rules.OVERHEAD_ROLES))
+
+
+@_ledger
+async def get_jobs(job_ids: Sequence[Any]) -> dict[uuid.UUID, Job]:
+    ids = [_uuid(j) for j in job_ids if j]
+    if not ids:
+        return {}
+    async with async_session() as s:
+        rows = (await s.execute(select(Job).where(Job.id.in_(ids)))).scalars()
+        return {job.id: job for job in rows}
+
+
+@_ledger
+async def worker_jobs_since(desk_id: str, since: datetime) -> int:
+    """How many worker jobs this desk has had enqueued since `since`."""
+    async with async_session() as s:
+        jobs = await _desk_jobs(s, since)
+    return sum(1 for j in jobs if rules.desk_role(j.payload, j.created_by) == "worker"
+               and _job_desk_id(j) == desk_id)
+
+
+@_ledger
+async def recent_pm_outcomes(desk_id: str, limit: int = 3) -> list[str]:
+    """Statuses of this desk's latest FINISHED manager jobs, newest first."""
+    async with async_session() as s:
+        rows = list((await s.execute(
+            select(Job).where(
+                Job.kind.in_(rules.DESK_KINDS),
+                Job.created_by == rules.DESK_CREATED_BY,
+                Job.completed_at.is_not(None),
+                Job.status.in_((JobStatus.completed.value, JobStatus.failed.value)))
+            .order_by(Job.completed_at.desc()).limit(200))).scalars())
+    return [j.status for j in rows if _job_desk_id(j) == desk_id][:limit]
+
+
+# ── Work orders ─────────────────────────────────────────────────────────────
+
+
+def _order_values(fields: dict) -> dict:
+    return {k: v for k, v in fields.items() if k in _ORDER_FIELDS}
+
+
+@_ledger
+async def create_order(desk_id: str, item_id: Any, fields: dict) -> DeskWorkOrder:
+    order = DeskWorkOrder(desk_id=desk_id, item_id=_uuid(item_id), **_order_values(fields))
+    async with async_session() as s:
+        s.add(order)
+        await s.commit()
+        await s.refresh(order)
+    return order
+
+
+@_ledger
+async def get_order(order_id: Any) -> DeskWorkOrder | None:
+    try:
+        key = _uuid(order_id)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    async with async_session() as s:
+        return await s.get(DeskWorkOrder, key)
+
+
+@_ledger
+async def list_orders(*, desk_id: str | None = None, item_id: Any = None,
+                      open_only: bool = False, limit: int = 200) -> list[DeskWorkOrder]:
+    """Oldest first: an order's number on the board is its position here."""
+    stmt = select(DeskWorkOrder).order_by(DeskWorkOrder.created_at, DeskWorkOrder.id).limit(limit)
+    if desk_id is not None:
+        stmt = stmt.where(DeskWorkOrder.desk_id == desk_id)
+    if item_id is not None:
+        stmt = stmt.where(DeskWorkOrder.item_id == _uuid(item_id))
+    if open_only:
+        stmt = stmt.where(DeskWorkOrder.status.in_(_ORDER_OPEN))
+    async with async_session() as s:
+        return list((await s.execute(stmt)).scalars())
+
+
+@_ledger
+async def update_order(order_id: Any, fields: dict, *,
+                       expect_status: str | None = None) -> DeskWorkOrder | None:
+    """Change an order. With `expect_status` the UPDATE is guarded: it returns
+    None and changes nothing when the order is no longer in that status — two
+    ticks, or a tick and a cancel, must not both advance one order."""
+    values = _order_values(fields)
+    values["updated_at"] = utcnow()
+    stmt = update(DeskWorkOrder).where(DeskWorkOrder.id == _uuid(order_id))
+    if expect_status is not None:
+        stmt = stmt.where(DeskWorkOrder.status == expect_status)
+    async with async_session() as s:
+        result = await s.execute(stmt.values(**values))
+        await s.commit()
+        if getattr(result, "rowcount", 0) == 0:
+            return None
+        return await s.get(DeskWorkOrder, _uuid(order_id))
+
+
+@_ledger
+async def order_for_job(job_id: Any) -> DeskWorkOrder | None:
+    """The order a worker or evaluator job belongs to: its current job first,
+    then the history (an earlier round's job)."""
+    key = _uuid(job_id)
+    async with async_session() as s:
+        current = (await s.execute(
+            select(DeskWorkOrder).where(or_(DeskWorkOrder.job_id == key,
+                                            DeskWorkOrder.eval_job_id == key))
+            .limit(1))).scalars().first()
+        if current is not None:
+            return current
+        recent = (await s.execute(
+            select(DeskWorkOrder).order_by(DeskWorkOrder.created_at.desc()).limit(500))).scalars()
+        return next((o for o in recent
+                     if any(str(e.get("job")) == str(key) for e in (o.job_ids or []))), None)
+
+
+@_ledger
+async def worker_spend_usd(item_id: Any) -> float:
+    """List-equivalent cost of every worker job run for this request."""
+    async with async_session() as s:
+        orders = (await s.execute(
+            select(DeskWorkOrder).where(DeskWorkOrder.item_id == _uuid(item_id)))).scalars()
+        ids = [_uuid(e["job"]) for o in orders for e in (o.job_ids or [])
+               if e.get("role") == "worker" and e.get("job")]
+        if not ids:
+            return 0.0
         total = (await s.execute(
-            select(func.coalesce(func.sum(Job.cost_usd_list), 0))
-            .where(Job.kind.in_(rules.DESK_KINDS),
-                   Job.created_by == rules.DESK_CREATED_BY,
-                   Job.created_at >= since))).scalar()
+            select(func.coalesce(func.sum(Job.cost_usd_list), 0)).where(Job.id.in_(ids)))).scalar()
     return float(total or 0)
+
+
+@_ledger
+async def commits_for_order(desk_id: str, order_id: Any,
+                            job_ids: Sequence[str]) -> list[DeskCommit]:
+    """Collected commits that carry this order's trailer — `Desk-Order: <id>`
+    (a Claude worker writes it) or `Job: <id>` for one of its jobs (the runner
+    writes it on the GPT lane). Newest first."""
+    marks = [DeskCommit.body.ilike(f"%Desk-Order: {_uuid(order_id)}%")]
+    marks += [DeskCommit.body.ilike(f"%Job: {_uuid(j)}%") for j in job_ids if j]
+    async with async_session() as s:
+        return list((await s.execute(
+            select(DeskCommit).where(DeskCommit.desk_id == desk_id, or_(*marks))
+            .order_by(DeskCommit.committed_at.desc()).limit(50))).scalars())
+
+
+@_ledger
+async def set_delivery_feedback(delivery_id: Any, value: int, note: str | None,
+                                now: datetime) -> DeskDelivery | None:
+    async with async_session() as s:
+        result = await s.execute(
+            update(DeskDelivery).where(DeskDelivery.id == _uuid(delivery_id))
+            .values(feedback=value, feedback_note=note, feedback_at=now))
+        await s.commit()
+        if getattr(result, "rowcount", 0) == 0:
+            return None
+        return await s.get(DeskDelivery, _uuid(delivery_id))
 
 
 # ── Roll-ups ────────────────────────────────────────────────────────────────

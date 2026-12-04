@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Migration 010: two columns and three indexes for Desk work orders
+
+**Agent task**: Project Desk phase 2, plan task 2.
+**Files changed**: `alembic/versions/010_desk_orders.py` (new), `alembic/applied_history.txt` (`010`), `src/models.py`.
+**Why**: `desk_work_orders.model` (the model a manager asked for), `desk_items.spend_ok_usd` (the worker spend the owner last approved), and indexes for the three questions the tick asks every minute (`job_id`, `eval_job_id`, `desk_id, status`).
+**Side effects**: additive only; nothing existing changes and nothing is backfilled. Head is `010`.
+**Gotchas discovered**: none.
+
 ## 2026-12-02 — `QUEUE_JOBS` comment: a third front-of-queue producer
 
 - `src/db.py` — comment only. `src/desk/actions.enqueue_pm(front=True)` LPUSHes the `pm` job an owner message wakes, beside the two quota requeues and the deploy autopilot. No behaviour change in this module.

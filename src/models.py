@@ -513,6 +513,8 @@ class DeskItem(Base):
     unproductive_wakes: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
     next_wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 010: the worker spend the owner last approved for this request (NULL = default pause)
+    spend_ok_usd: Mapped[float | None] = mapped_column(Numeric(10, 4), nullable=True)
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # ^ when a PM last verified this card against its source
     created_by: Mapped[str] = mapped_column(String(48), nullable=False, default="pm")
@@ -543,9 +545,13 @@ class DeskWorkOrder(Base):
     # ^ queued | running | evaluating | passed | failed | cancelled
     round: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
     max_rounds: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
-    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
-    eval_job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    eval_job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True,
+                                                          index=True)
+    # ^ the CURRENT worker and evaluator job; `job_ids` is the whole history:
+    #   [{"job": "<uuid>", "role": "worker"|"evaluator", "round": <int>}, …]
     job_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)   # 010: asked-for model
     verdict: Mapped[str | None] = mapped_column(String(16), nullable=True)
     findings: Mapped[list | None] = mapped_column(JSON, nullable=True)
     evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)

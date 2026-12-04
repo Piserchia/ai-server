@@ -301,7 +301,9 @@ async def test_list_events(pg_ledger):
 async def test_desk_overhead_sums_only_desk_kinds(pg_ledger):
     await _job(pg_ledger, status="completed", cost_usd_list=1.25)
     await _job(pg_ledger, status="completed", cost_usd_list=0.75)
-    await _job(pg_ledger, kind="atlas-build", status="completed", cost_usd_list=9.0)
+    # another lane's job is not the project office's, whatever it costs
+    await _job(pg_ledger, kind="atlas-build", status="completed", cost_usd_list=9.0,
+               created_by="scheduler", payload={"project_slug": "atlas"})
     since = datetime.now(timezone.utc) - timedelta(days=7)
     assert await store.desk_overhead_usd(since) == pytest.approx(2.0)
     assert await store.desk_overhead_usd(datetime.now(timezone.utc) + timedelta(hours=1)) == 0.0
@@ -343,3 +345,155 @@ async def test_commit_date(pg_ledger):
     assert await store.commit_date("atlas", "fff0000") is None        # another desk's commit
     assert await store.commit_date("atlas", "abc12") is None          # too short to mean one commit
     assert await store.commit_date("atlas", "abc1234%") is None       # not a sha
+
+
+# ── work orders (phase 2) ───────────────────────────────────────────────────
+
+
+async def _request(title="Add a chart"):
+    return await store.create_item("atlas", "request", {"title": title, "body": "please"},
+                                   created_by="owner")
+
+
+def _order_fields(**over):
+    base = dict(kind="pm-worker", lane="claude", title="Add the chart", brief="b" * 90,
+                acceptance=["renders", "tests green"], evaluator="pm-evaluate")
+    base.update(over)
+    return base
+
+
+async def test_orders_round_trip(pg_ledger):
+    item = await _request()
+    first = await store.create_order("atlas", item.id, _order_fields(title="one"))
+    second = await store.create_order("atlas", item.id, _order_fields(
+        title="two", depends_on=[str(first.id)], model="claude-opus-5", eval_focus="model quality"))
+    assert first.status == "queued" and first.round == 1 and first.max_rounds == 2
+    got = await store.get_order(second.id)
+    assert got.depends_on == [str(first.id)] and got.model == "claude-opus-5"
+    assert got.eval_focus == "model quality" and got.acceptance == ["renders", "tests green"]
+    assert [o.title for o in await store.list_orders(item_id=item.id)] == ["one", "two"]
+    await store.update_order(first.id, {"status": "passed"})
+    assert [o.title for o in await store.list_orders(desk_id="atlas", open_only=True)] == ["two"]
+    assert await store.list_orders(desk_id="pickem") == []
+    assert await store.get_order("not-a-uuid") is None
+
+
+async def test_update_order_is_guarded(pg_ledger):
+    item = await _request()
+    order = await store.create_order("atlas", item.id, _order_fields())
+    moved = await store.update_order(order.id, {"status": "running"}, expect_status="queued")
+    assert moved.status == "running" and moved.updated_at >= order.updated_at
+    # a second tick that read it as `queued` must not advance it again
+    assert await store.update_order(order.id, {"status": "evaluating"},
+                                    expect_status="queued") is None
+    assert (await store.get_order(order.id)).status == "running"
+    assert await store.update_order(uuid.uuid4(), {"status": "failed"}) is None
+
+
+async def test_order_for_job_finds_worker_and_evaluator(pg_ledger):
+    item = await _request()
+    worker, evaluator, other = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    order = await store.create_order("atlas", item.id, _order_fields())
+    await store.update_order(order.id, {
+        "job_id": worker, "eval_job_id": evaluator,
+        "job_ids": [{"job": str(worker), "role": "worker", "round": 1},
+                    {"job": str(evaluator), "role": "evaluator", "round": 1}]})
+    assert (await store.order_for_job(worker)).id == order.id
+    assert (await store.order_for_job(evaluator)).id == order.id
+    assert await store.order_for_job(other) is None
+
+
+async def test_worker_spend_counts_only_worker_jobs_of_this_request(pg_ledger):
+    item, other_item = await _request(), await _request("Other")
+
+    def payload(role):
+        return {"desk": {"role": role, "desk_id": "atlas"}}
+
+    w1 = await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), cost_usd_list=4.0)
+    w2 = await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), cost_usd_list=6.5)
+    ev = await _job(pg_ledger, kind="pm-evaluate", payload=payload("evaluator"), cost_usd_list=2.0)
+    elsewhere = await _job(pg_ledger, kind="pm-worker", payload=payload("worker"),
+                           cost_usd_list=9.0)
+    order = await store.create_order("atlas", item.id, _order_fields())
+    await store.update_order(order.id, {"job_ids": [
+        {"job": str(w1.id), "role": "worker", "round": 1},
+        {"job": str(ev.id), "role": "evaluator", "round": 1},
+        {"job": str(w2.id), "role": "worker", "round": 2}]})
+    other = await store.create_order("atlas", other_item.id, _order_fields())
+    await store.update_order(other.id, {"job_ids": [
+        {"job": str(elsewhere.id), "role": "worker", "round": 1}]})
+    assert await store.worker_spend_usd(item.id) == pytest.approx(10.5)
+    assert await store.worker_spend_usd(other_item.id) == pytest.approx(9.0)
+    assert await store.worker_spend_usd(uuid.uuid4()) == 0.0
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    assert await store.worker_jobs_since("atlas", since) == 3
+    assert await store.worker_jobs_since("pickem", since) == 0
+    assert await store.worker_jobs_since("atlas", datetime.now(timezone.utc) + timedelta(hours=1)) == 0
+    assert set(await store.get_jobs([w1.id, ev.id, uuid.uuid4()])) == {w1.id, ev.id}
+
+
+async def test_overhead_counts_pm_and_evaluator_roles_only(pg_ledger):
+    def payload(role):
+        return {"desk": {"role": role, "desk_id": "atlas"}}
+
+    await _job(pg_ledger, status="completed", cost_usd_list=1.25)                       # pm
+    await _job(pg_ledger, kind="pm-evaluate", payload=payload("evaluator"),
+               status="completed", cost_usd_list=2.0)
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker"),
+               status="completed", cost_usd_list=7.0)                                    # not overhead
+    await _job(pg_ledger, kind="pm-evaluate", payload=payload("evaluator"),
+               created_by="dispatch-mcp", status="completed", cost_usd_list=50.0)        # forged
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    assert await store.desk_overhead_usd(since) == pytest.approx(3.25)
+
+
+async def test_recent_pm_outcomes_newest_first(pg_ledger):
+    now = datetime.now(timezone.utc)
+    for minutes, status in ((30, "completed"), (20, "failed"), (10, "failed"), (5, "running")):
+        await _job(pg_ledger, status=status,
+                   completed_at=None if status == "running" else now - timedelta(minutes=minutes))
+    await _job(pg_ledger, status="failed", completed_at=now,
+               payload={"desk": {"role": "pm", "desk_id": "pickem"}})
+    assert await store.recent_pm_outcomes("atlas", 3) == ["failed", "failed", "completed"]
+    assert await store.recent_pm_outcomes("atlas", 2) == ["failed", "failed"]
+    assert await store.recent_pm_outcomes("knowledge") == []
+
+
+async def test_commits_for_order_by_trailer(pg_ledger):
+    order_id, job_id = uuid.uuid4(), uuid.uuid4()
+    when = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+    row = {"author": "a", "subject": "s", "job_id": None}
+    await store.add_commits([
+        {"desk_id": "atlas", "repo": "atlas", "sha": "a" * 40, "committed_at": when,
+         "body": f"Add the chart\n\nDesk-Order: {order_id}", **row},
+        {"desk_id": "atlas", "repo": "atlas", "sha": "b" * 40,
+         "committed_at": when + timedelta(hours=1),
+         "body": f"pm-worker-gpt: chart\n\nExecutor: codex\nJob: {job_id}", **row},
+        {"desk_id": "atlas", "repo": "atlas", "sha": "c" * 40, "committed_at": when,
+         "body": "unrelated", **row},
+        {"desk_id": "pickem", "repo": "pickem", "sha": "d" * 40, "committed_at": when,
+         "body": f"Desk-Order: {order_id}", **row},
+    ])
+    got = await store.commits_for_order("atlas", order_id, [str(job_id)])
+    assert [c.sha[0] for c in got] == ["b", "a"]                       # newest first, this desk
+    assert [c.sha[0] for c in await store.commits_for_order("atlas", order_id, [])] == ["a"]
+    assert await store.commits_for_order("atlas", uuid.uuid4(), []) == []
+
+
+async def test_delivery_feedback_is_stored_and_can_be_changed(pg_ledger):
+    delivery, _ = await store.add_delivery("atlas", {
+        "what": "Chart", "why": "asked", "why_source": "owner", "source": "request",
+        "delivered_at": datetime.now(timezone.utc)})
+    now = datetime.now(timezone.utc)
+    up = await store.set_delivery_feedback(delivery.id, 1, None, now)
+    assert up.feedback == 1 and up.feedback_note is None and up.feedback_at is not None
+    down = await store.set_delivery_feedback(delivery.id, -1, "wrong week", now)
+    assert down.feedback == -1 and down.feedback_note == "wrong week"
+    assert await store.set_delivery_feedback(uuid.uuid4(), 1, None, now) is None
+
+
+async def test_a_requests_approved_spend_is_stored(pg_ledger):
+    item = await _request()
+    assert item.spend_ok_usd is None
+    updated = await store.update_item(item.id, {"spend_ok_usd": 37.5})
+    assert float(updated.spend_ok_usd) == pytest.approx(37.5)
