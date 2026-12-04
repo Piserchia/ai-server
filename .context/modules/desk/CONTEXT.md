@@ -1,6 +1,6 @@
 # Desk module
 
-**Paths:** `src/desk/config.py`, `src/desk/rules.py`, `src/desk/store.py`, `src/desk/collector.py`, `src/desk/actions.py`, `src/desk/tools.py`, `src/desk/tick.py`, `src/desk/views.py`, `desk.yml`, `desk_app/`, `skills/pm/SKILL.md` — with `src/runner/mcp_desk.py` (the SDK adapter, runner module) and `src/gateway/desk_api.py` (the routes, gateway module).
+**Paths:** `src/desk/config.py`, `src/desk/rules.py`, `src/desk/orders.py`, `src/desk/store.py`, `src/desk/collector.py`, `src/desk/actions.py`, `src/desk/tools.py`, `src/desk/tick.py`, `src/desk/views.py`, `desk.yml`, `desk_app/`, `skills/pm/SKILL.md` — with `src/runner/mcp_desk.py` (the SDK adapter, runner module) and `src/gateway/desk_api.py` (the routes, gateway module).
 
 ## Purpose
 

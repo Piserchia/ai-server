@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 1: the pure work-order rules
+
+**Agent task**: Project Desk phase 2 ("Ask → delivered"), plan `docs/superpowers/plans/2026-12-04-project-desk-phase2.md`, task 1. Owner go-ahead for phase 2: 2026-12-04.
+**Files changed**: `src/desk/orders.py` (new), `tests/test_desk_orders.py` (new).
+**Why**: the order state machine, the validation of what a manager may order and the text a worker and an evaluator are given are decided in one pure module, so the tick and the tools only perform what it says.
+**Side effects**: none yet — nothing imports it until tasks 4–7.
+**Gotchas discovered**: a session sees its job DESCRIPTION and nothing else of the job, so the brief, the acceptance criteria and the findings all travel in the description. The audit log keeps only the first 500 characters of a command's output and no exit code on the Claude lane, so a worker prints `DESK-TEST exit=<n> cmd=<cmd>` FIRST and the evidence is read from that line.
+
 ## 2026-12-03 — A delivery date given without a time is a day, not midnight UTC
 
 **Agent task**: found on the fourth real briefing (The Server): the manager passed `delivered_at: "2026-12-03"` for seven deliveries.

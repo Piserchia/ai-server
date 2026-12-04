@@ -1,7 +1,7 @@
 ---
 id: plan-2026-12-04-project-desk-phase2
 type: plan
-status: proposed
+status: accepted
 date: 2026-12-04
 supersedes: []
 superseded_by: null

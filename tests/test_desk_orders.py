@@ -1,0 +1,292 @@
+"""Pure work-order rules: what may be ordered, what an order does next, what
+the worker and the evaluator are told, and what the audit log proves."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from src.desk import orders
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+ALLOWED = ("pm-worker", "deploy-director", "research-report")
+BRIEF = ("Goal: add a weekly chart to the standings page. Context: the page is "
+         "app/web/standings.py. Constraints: no new dependency.")
+
+
+def _fields(**over) -> dict:
+    base = dict(kind="pm-worker", lane="claude", title="Add the chart", brief=BRIEF,
+                acceptance=["The chart renders for week 9", "pytest is green"])
+    base.update(over)
+    return base
+
+
+def _validate(fields=None, *, allowed=ALLOWED, siblings=(), open_orders=0) -> list[str]:
+    return orders.validate_order(_fields(**(fields or {})), allowed_kinds=allowed,
+                                 sibling_ids=siblings, open_orders_on_item=open_orders,
+                                 per_request_cap=6)
+
+
+# ── validation ──────────────────────────────────────────────────────────────
+
+
+def test_a_valid_order_has_no_errors():
+    assert _validate() == []
+
+
+@pytest.mark.parametrize("kind", ["god", "server-deploy", "atlas-redeploy", "project-redeploy",
+                                  "_writeback", "pm", "pm-evaluate", "mm-execute",
+                                  "atlas-swing-trade", "atlas-trader-paper", "mm-govern",
+                                  "atlas-evaluate", "GOD", "server_deploy"])
+def test_forbidden_kinds_are_refused_even_when_a_desk_lists_them(kind):
+    errors = _validate({"kind": kind}, allowed=ALLOWED + (kind,))
+    assert errors and "may not be ordered" in errors[0]
+
+
+@pytest.mark.parametrize("kind", ["pm-worker", "research-report", "atlas-build",
+                                  "mm-engineer", "new-skill", "server-patch", "deploy-director"])
+def test_ordinary_kinds_are_not_forbidden(kind):
+    assert not orders.is_forbidden_kind(kind)
+
+
+def test_order_validation_messages():
+    assert "is not on this desk's list" in _validate({"kind": "app-patch"})[0]
+    assert "acceptance" in _validate({"acceptance": []})[0]
+    assert "acceptance" in _validate({"acceptance": ["x" * 501]})[0]         # refused, never cut
+    assert "brief" in _validate({"brief": "fix it"})[0]
+    assert "title" in _validate({"title": "  "})[0]
+    assert "lane" in _validate({"lane": "llama"})[0]
+    assert "eval_focus" in _validate({"eval_focus": "vibes"})[0]
+    assert _validate({"eval_focus": "model quality"}) == []
+    assert "depends_on" in _validate({"depends_on": ["not-a-sibling"]})[0]
+    assert _validate({"depends_on": ["s1"]}, siblings=("s1", "s2")) == []
+    assert "6 orders" in _validate(open_orders=6)[0]
+    # a deploy order has no evaluator, so it needs no criteria
+    assert _validate({"kind": "deploy-director", "acceptance": [], "brief": "sportsbetting"}) == []
+
+
+# ── the state machine ───────────────────────────────────────────────────────
+
+
+def _job(status="completed", terminal_reason="ok", error_message=None) -> SimpleNamespace:
+    return SimpleNamespace(id=uuid.uuid4(), status=status, terminal_reason=terminal_reason,
+                           error_message=error_message)
+
+
+def _order(status="queued", *, round=1, kind="pm-worker", verdict=None, verdict_round=None,
+           history=(), max_rounds=2, findings=()) -> SimpleNamespace:
+    evidence = {"verdict_round": verdict_round} if verdict_round is not None else {}
+    return SimpleNamespace(id=uuid.uuid4(), kind=kind, status=status, round=round,
+                           max_rounds=max_rounds, verdict=verdict, findings=list(findings),
+                           evidence=evidence,
+                           job_ids=[{"job": str(uuid.uuid4()), "role": role, "round": rnd}
+                                    for role, rnd in history])
+
+
+def _step(order, worker=None, evaluator=None, deps_passed=True, deps_failed=False):
+    return orders.next_step(order, worker_job=worker, eval_job=evaluator,
+                            deps_passed=deps_passed, deps_failed=deps_failed)
+
+
+def test_a_queued_order_waits_for_its_dependencies_then_starts():
+    assert _step(_order(), deps_passed=False).action == "wait"
+    assert _step(_order(), deps_passed=False, deps_failed=True).action == "wait"
+    assert _step(_order()).action == "start_worker"
+
+
+@pytest.mark.parametrize("status", ["queued", "deferred", "running", "awaiting_user"])
+def test_a_running_order_waits_while_its_worker_is_alive(status):
+    order = _order("running", history=[("worker", 1)])
+    assert _step(order, worker=_job(status, None)).action == "wait"
+
+
+def test_a_finished_worker_goes_to_the_evaluator_but_a_deploy_just_passes():
+    order = _order("running", history=[("worker", 1)])
+    assert _step(order, worker=_job()).action == "start_evaluator"
+    deploy = _order("running", kind="deploy-director", history=[("worker", 1)])
+    assert _step(deploy, worker=_job()).action == "pass"
+
+
+@pytest.mark.parametrize("job", [
+    _job("failed", "interrupted"), _job("failed", "api_error"), _job("failed", "timeout"),
+    _job("failed", "error", "Command failed with exit code 143 (exit code: 143)"),
+])
+def test_a_worker_killed_from_outside_is_retried_once_per_round(job):
+    first = _order("running", history=[("worker", 1)])
+    assert _step(first, worker=job).action == "retry_worker"
+    second = _order("running", history=[("worker", 1), ("worker", 1)])
+    step = _step(second, worker=job)
+    assert step.action == "fail" and "twice" in step.reason
+    # a retry in round 1 does not use up round 2's
+    round_two = _order("running", round=2, history=[("worker", 1), ("worker", 1), ("worker", 2)])
+    assert _step(round_two, worker=job).action == "retry_worker"
+
+
+def test_a_worker_that_failed_by_itself_or_was_cancelled_fails_the_order():
+    order = _order("running", history=[("worker", 1)])
+    assert _step(order, worker=_job("failed", "error", "boom")).action == "fail"
+    assert _step(order, worker=_job("failed", "review_blocked")).action == "fail"
+    assert _step(order, worker=_job("cancelled", "interrupted")).action == "fail"
+    assert _step(order, worker=None).action == "fail"            # the job row is gone
+
+
+def test_an_evaluating_order_follows_the_verdict_of_this_round():
+    history = [("worker", 1), ("evaluator", 1)]
+    waiting = _order("evaluating", history=history)
+    assert _step(waiting, evaluator=_job("running", None)).action == "wait"
+    passed = _order("evaluating", history=history, verdict="pass", verdict_round=1)
+    assert _step(passed, evaluator=_job("running", None)).action == "pass"
+    failed = _order("evaluating", history=history, verdict="fail", verdict_round=1,
+                    findings=["The chart is empty for week 9", "No test covers the new route"])
+    step = _step(failed, evaluator=_job())
+    assert step.action == "start_worker"
+    assert step.findings == ("The chart is empty for week 9", "No test covers the new route")
+
+
+def test_a_second_failed_round_fails_the_order():
+    history = [("worker", 1), ("evaluator", 1), ("worker", 2), ("evaluator", 2)]
+    order = _order("evaluating", round=2, history=history, verdict="fail", verdict_round=2)
+    step = _step(order, evaluator=_job())
+    assert step.action == "fail" and "round 2" in step.reason
+    # even if a manager asked for more rounds, only ONE fix round is automatic
+    generous = _order("evaluating", round=2, history=history, verdict="fail", verdict_round=2,
+                      max_rounds=4)
+    assert _step(generous, evaluator=_job()).action == "fail"
+
+
+def test_a_verdict_left_over_from_an_earlier_round_is_not_this_rounds():
+    history = [("worker", 1), ("evaluator", 1), ("worker", 2), ("evaluator", 2)]
+    stale = _order("evaluating", round=2, history=history, verdict="pass", verdict_round=1)
+    assert _step(stale, evaluator=_job("running", None)).action == "wait"
+
+
+def test_an_evaluator_that_ends_without_a_verdict_is_run_again_once():
+    once = _order("evaluating", history=[("worker", 1), ("evaluator", 1)])
+    assert _step(once, evaluator=_job()).action == "retry_evaluator"
+    assert _step(once, evaluator=_job("failed", "error")).action == "retry_evaluator"
+    twice = _order("evaluating", history=[("worker", 1), ("evaluator", 1), ("evaluator", 1)])
+    step = _step(twice, evaluator=_job())
+    assert step.action == "fail" and "twice without a verdict" in step.reason
+
+
+@pytest.mark.parametrize("status", ["passed", "failed", "cancelled"])
+def test_a_finished_order_does_nothing(status):
+    assert _step(_order(status), worker=_job(), evaluator=_job()).action == "wait"
+
+
+# ── what the worker and the evaluator are told ──────────────────────────────
+
+
+def _full_order(**over) -> SimpleNamespace:
+    base = dict(id=uuid.UUID("11111111-2222-3333-4444-555555555555"), kind="pm-worker",
+                lane="claude", title="Add the chart", brief=BRIEF, round=1,
+                acceptance=["The chart renders for week 9", "pytest is green"],
+                eval_focus="code")
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def test_the_worker_description_stands_alone():
+    text = orders.worker_description(_full_order(), request_title="A chart of weekly scores",
+                                     request_body="Can I see each week's scores as a chart?",
+                                     findings=())
+    for needed in ("Add the chart", "Can I see each week's scores as a chart?", BRIEF,
+                   "1. The chart renders for week 9", "2. pytest is green",
+                   "Desk-Order: 11111111-2222-3333-4444-555555555555",
+                   'echo "DESK-TEST exit=$? cmd=<cmd>"'):
+        assert needed in text
+    assert "Round 2" not in text
+    assert text.splitlines()[0] == "Work order: Add the chart"      # the job list shows this
+
+
+def test_a_fix_round_carries_the_findings_verbatim():
+    text = orders.worker_description(
+        _full_order(round=2), request_title="t", request_body="b",
+        findings=["The chart is empty for week 9", "No test covers `/standings/chart`"])
+    assert "Round 2: the evaluator's findings" in text
+    assert "- The chart is empty for week 9" in text
+    assert "- No test covers `/standings/chart`" in text
+
+
+def test_the_evaluator_description_names_the_commits_to_judge():
+    worker_job = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    text = orders.evaluator_description(
+        _full_order(), request_title="A chart of weekly scores", request_body="Can I see…",
+        worker_job_id=worker_job,
+        evidence={"tests": [{"command": "pytest -q", "exit": 0, "tail": "412 passed"}],
+                  "base_sha": "abc1234", "denied": 0},
+        review_outcome="LGTM")
+    for needed in ("Desk-Order: 11111111-2222-3333-4444-555555555555", f"Job: {worker_job}",
+                   "1. The chart renders for week 9", "pytest -q", "exit 0", "412 passed",
+                   "abc1234", "record_verdict", "LGTM"):
+        assert needed in text
+    assert text.splitlines()[0] == "Evaluate work order: Add the chart"
+    bare = orders.evaluator_description(_full_order(), request_title="t", request_body="b",
+                                        worker_job_id=worker_job, evidence={}, review_outcome=None)
+    assert "recorded no test run" in bare and "not reviewed yet" in bare
+
+
+# ── evidence ────────────────────────────────────────────────────────────────
+
+
+def test_evidence_from_audit_reads_what_the_worker_ran_not_what_it_says():
+    events = [
+        {"kind": "workspace_created", "base_sha": "abc1234"},
+        {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1",
+         "input": {"command": '( pytest -q ) > /tmp/desk-test.log 2>&1; '
+                              'echo "DESK-TEST exit=$? cmd=pytest -q"; tail -5 /tmp/desk-test.log'}},
+        {"kind": "tool_result", "tool_use_id": "t1", "is_error": False,
+         "result_preview": "DESK-TEST exit=0 cmd=pytest -q\n412 passed in 9.1s"},
+        {"kind": "text", "text": "DESK-TEST exit=0 cmd=make lint"},          # a claim, not a run
+        {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t2",
+         "input": {"command": "cat NOTES.md"}},                              # not a test run
+        {"kind": "tool_result", "tool_use_id": "t2", "is_error": False,
+         "result_preview": "DESK-TEST exit=0 cmd=pretend"},
+        {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t3",
+         "input": {"command": '( make lint ) > /tmp/desk-test.log 2>&1; '
+                              'echo "DESK-TEST exit=$? cmd=make lint"; tail -5 /tmp/desk-test.log'}},
+        {"kind": "tool_result", "tool_use_id": "t3", "is_error": False,
+         "result_preview": "DESK-TEST exit=2 cmd=make lint\nE501 line too long"},
+        {"kind": "guard_denied", "tool_name": "Bash", "reason": "launchctl"},
+    ]
+    assert orders.evidence_from_audit(events) == {
+        "tests": [{"command": "pytest -q", "exit": 0, "tail": "412 passed in 9.1s"},
+                  {"command": "make lint", "exit": 2, "tail": "E501 line too long"}],
+        "base_sha": "abc1234", "denied": 1}
+
+
+def test_evidence_from_an_empty_or_odd_log_is_empty_not_an_error():
+    assert orders.evidence_from_audit([]) == {"tests": [], "base_sha": None, "denied": 0}
+    odd = [{"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1", "input": None},
+           {"kind": "tool_result", "tool_use_id": "t1", "result_preview": None},
+           {"kind": "tool_result"}, {}]
+    assert orders.evidence_from_audit(odd)["tests"] == []
+
+
+# ── the words on the board ──────────────────────────────────────────────────
+
+
+def _row(status, minutes_ago=0, *, verdict=None, depends_on=None, oid=None) -> SimpleNamespace:
+    return SimpleNamespace(id=oid or uuid.uuid4(), status=status, verdict=verdict,
+                           depends_on=depends_on or [],
+                           updated_at=NOW - timedelta(minutes=minutes_ago), round=1)
+
+
+def test_order_note_words():
+    first, second = _row("passed"), _row("running", 14)
+    third = _row("queued", depends_on=[str(second.id)])
+    assert orders.order_note([first, second, third], NOW) == \
+        "order 2 of 3 running 14 min; order 3 waits on it"
+    assert orders.order_note([_row("failed", verdict="fail"), _row("queued")], NOW) == \
+        "evaluator failed order 1 twice"
+    assert orders.order_note([_row("failed")], NOW) == "order 1 failed"
+    assert orders.order_note([_row("passed"), _row("passed"), _row("passed")], NOW) == \
+        "all 3 orders passed; being checked"
+    assert orders.order_note([_row("passed")], NOW) == "the order passed; being checked"
+    assert orders.order_note([_row("evaluating", 3)], NOW) == "order 1 of 1 being evaluated 3 min"
+    assert orders.order_note([_row("queued")], NOW) == "order 1 of 1 waiting to start"
+    assert orders.order_note([_row("cancelled")], NOW) == "all orders were cancelled"
+    assert orders.order_note([], NOW) == ""
