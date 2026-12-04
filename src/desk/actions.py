@@ -26,6 +26,7 @@ from src.config import settings
 from src.db import QUEUE_JOBS, async_session, redis
 from src.desk import orders, rules, store
 from src.desk.config import DeskConfigError, DeskSpec, load_desks
+from src.gateway.jobs import cancel_job_durable
 from src.models import DeskItem, DeskMessage, Job, JobStatus, utcnow
 
 logger = logging.getLogger(__name__)
@@ -245,6 +246,36 @@ async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = 
     logger.info("desk: order %s round %s: %s job %s (%s)", str(order.id)[:8], order.round,
                 role, str(job.id)[:8], kind)
     return job
+
+
+async def cancel_order(order: Any, *, reason: str, actor: str) -> Any | None:
+    """Cancel an open order and whatever job of it is still alive. Returns the
+    cancelled order, or None when it was no longer open (the tick or another
+    cancel got there first — nothing is changed then)."""
+    if order.status not in orders.ORDER_OPEN:
+        return None
+    evidence = {**(order.evidence or {}), "cancel_reason": rules.clip(reason, 500) or ""}
+    updated = await store.update_order(
+        order.id, {"status": "cancelled", "finished_at": utcnow(), "evidence": evidence},
+        expect_status=order.status)
+    if updated is None:
+        return None
+    live = [j for j in (await store.get_jobs(
+        [order.job_id, order.eval_job_id])).values()
+        if j.status in ("queued", "deferred", "running", "awaiting_user")]
+    for job in live:
+        try:
+            await cancel_job_durable(job, stage="desk")
+        except Exception:
+            # The order is cancelled either way; a job that outlives it is
+            # ignored by the tick (the order is terminal) and ends on its own.
+            logger.exception("desk: could not cancel job %s of order %s",
+                             str(job.id)[:8], str(order.id)[:8])
+    await store.log_event(order.desk_id, actor, "order_cancelled", item_id=order.item_id,
+                          order_id=order.id, data={"order_id": str(order.id),
+                                                   "reason": evidence["cancel_reason"],
+                                                   "jobs_cancelled": len(live)})
+    return updated
 
 
 async def request_intake(desk_id: str) -> Job | None:

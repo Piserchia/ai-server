@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — the `desk` MCP server lists a desk role's tools only
+
+**Agent task**: Project Desk phase 2, plan task 6.
+**Files changed**: `src/runner/mcp_desk.py` (`tool_names_for(job)`; `create_server(job)` binds `desk_tools.specs_for(role)`), `src/runner/session.py` (`_build_options` allows `mcp_desk.tool_names_for(job)` instead of every desk tool).
+**Why**: phase 2 adds an evaluator with two tools (`desk_order`, `record_verdict`); a manager must not be offered `record_verdict`, nor an evaluator `post_message`.
+**Side effects**: none for a `pm` session's existing tools. A job the Desk did not create gets an empty `desk` server.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — `provisions_env_files`: of the Desk's jobs, only a worker gets `delivery.env_files`
 
 **Agent task**: Project Desk phase 2, plan task 4.

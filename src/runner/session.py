@@ -1480,7 +1480,7 @@ def _build_options(
             mcp_tool_names.append("mcp__dispatch__enqueue_job")
         if "desk" in mcp_servers:
             from src.runner import mcp_desk
-            mcp_tool_names += list(mcp_desk.TOOL_NAMES)
+            mcp_tool_names += list(mcp_desk.tool_names_for(job))
         missing = [t for t in mcp_tool_names if t not in tools]
         if missing:
             tools = [*tools, *missing]

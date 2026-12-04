@@ -32,6 +32,20 @@ async def ledger(monkeypatch):
     # production's .env, where the owner may have changed either.
     monkeypatch.setattr(tools.settings, "desk_enabled", True)
     monkeypatch.setattr(tools.settings, "desk_weekly_budget_usd", 40.0)
+    monkeypatch.setattr(tools.settings, "desk_orders_enabled", True)
+    monkeypatch.setattr(tools.settings, "desk_orders_per_request", 6)
+    monkeypatch.setattr(tools.settings, "desk_worker_jobs_per_day", 8)
+    monkeypatch.setattr(tools.settings, "router_providers_enabled", "anthropic")
+    monkeypatch.setattr(tools.actions, "store", fake)
+    monkeypatch.setattr(tools.actions, "load_desks", lambda: DESKS)
+    fake.cancelled_jobs = []
+
+    async def cancel_job_durable(job, *, stage):
+        fake.cancelled_jobs.append((job.id, stage))
+        job.status = "cancelled"
+        return "cancelled_queued"
+
+    monkeypatch.setattr(tools.actions, "cancel_job_durable", cancel_job_durable)
     fake.ledger = await fake.hire_manager("atlas", "Ledger", "Dry. Numbers first.")
     fake.gus = await fake.hire_manager("pickem", "Gus", "Brief.")
     return fake
@@ -129,7 +143,7 @@ async def test_brief_shape(ledger):
     brief = await tools.desk_brief(_ctx(ledger, mode="standup"), {})
     assert set(brief) == {"you", "today", "desk", "brief", "unanswered", "needs_you",
                           "working", "blocked", "recent_deliveries", "lessons",
-                          "orders_enabled", "budget"}
+                          "orders_enabled", "order_kinds", "orders", "triggers", "budget"}
     assert brief["you"] == {"name": "Ledger", "voice": "Dry. Numbers first.", "generation": 1,
                             "desk": "Atlas", "mode": "standup"}
     assert brief["desk"]["projects"] == ["atlas"] and brief["desk"]["primary"] == "atlas"
@@ -138,8 +152,10 @@ async def test_brief_shape(ledger):
     assert [c["title"] for c in brief["working"]] == ["Add a chart"]
     assert [c["title"] for c in brief["blocked"]] == ["Trader loop"]
     assert [c["title"] for c in brief["needs_you"]] == ["Rotate the keys"]
-    assert brief["lessons"] == [] and brief["orders_enabled"] is False
-    assert brief["budget"] == {"week_overhead_usd": 0.0, "limit_usd": 40.0}
+    assert brief["lessons"] == [] and brief["orders_enabled"] is True
+    assert brief["orders"] == [] and brief["triggers"] == []
+    assert brief["budget"] == {"week_overhead_usd": 0.0, "limit_usd": 40.0,
+                               "worker_jobs_today": 0, "worker_jobs_cap": 8}
 
 
 async def test_brief_names_where_each_repo_is(ledger, monkeypatch, tmp_path):
@@ -647,7 +663,9 @@ async def test_call_contains_an_unexpected_error(ledger, monkeypatch):
 def test_tool_specs_are_well_formed():
     names = [s.name for s in tools.TOOL_SPECS]
     assert names == ["desk_brief", "desk_item", "desk_commits", "desk_jobs", "post_message",
-                     "upsert_item", "update_item", "record_delivery", "set_brief"]
+                     "upsert_item", "update_item", "record_delivery", "set_brief",
+                     "open_work_order", "cancel_work_order", "desk_order", "record_verdict"]
+    assert all(spec.roles for spec in tools.TOOL_SPECS)
     for spec in tools.TOOL_SPECS:
         assert spec.schema["type"] == "object" and "properties" in spec.schema
         assert set(spec.schema.get("required", [])) <= set(spec.schema["properties"])
@@ -677,8 +695,16 @@ def test_session_wires_desk_tools(tmp_path, monkeypatch):
         payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
     opts = session._build_options(job, tmp_path, skill, [])
     assert set(opts.mcp_servers) == {"desk"}
-    assert set(mcp_desk.TOOL_NAMES) <= set(opts.allowed_tools)
+    assert set(mcp_desk.tool_names_for(job)) <= set(opts.allowed_tools)
+    assert "mcp__desk__open_work_order" in opts.allowed_tools
+    assert "mcp__desk__record_verdict" not in opts.allowed_tools     # the evaluator's alone
     assert "mcp__dispatch__enqueue_job" not in opts.allowed_tools
+    # an evaluator's session is given its two tools and nothing else of the desk's
+    job.payload = {"desk": {"role": "evaluator", "desk_id": "atlas",
+                            "order_id": str(uuid.uuid4()), "round": 1}}
+    opts = session._build_options(job, tmp_path, skill, [])
+    desk_tools = sorted(t for t in opts.allowed_tools if t.startswith("mcp__desk__"))
+    assert desk_tools == ["mcp__desk__desk_order", "mcp__desk__record_verdict"]
     assert opts.hooks, "read-only guard hooks must be attached"
 
 
@@ -728,3 +754,295 @@ def test_the_tool_context_of_an_order_job_names_its_order():
     manager = tools.context_from_job(SimpleNamespace(id=uuid.uuid4(), created_by="desk",
                                                      payload=PM_PAYLOAD))
     assert manager.order_id is None and manager.round is None
+
+
+# ── work orders (phase 2) ───────────────────────────────────────────────────
+
+BRIEF = ("Goal: add a weekly chart to the standings page. Context: the page is "
+         "app/web/standings.py. Constraints: no new dependency.")
+
+
+async def _request(ledger, desk_id="atlas", **over):
+    fields = {"title": "A chart of weekly scores", "body": "Can I see each week as a chart?",
+              "status": "planned"}
+    fields.update(over)
+    return await ledger.create_item(desk_id, "request", fields, created_by="owner")
+
+
+def _order_args(item, **over) -> dict:
+    args = {"item_id": str(item.id), "title": "Add the chart", "brief": BRIEF,
+            "acceptance": ["The chart renders for week 9", "pytest is green"]}
+    args.update(over)
+    return args
+
+
+def _evaluator_ctx(ledger, order, job_id=None) -> ToolContext:
+    return ToolContext(desk_id=order.desk_id, role="evaluator", mode="",
+                       job_id=str(job_id or order.eval_job_id), order_id=str(order.id),
+                       item_id=str(order.item_id), round=order.round)
+
+
+async def _evaluating(ledger, **over):
+    request = await _request(ledger, status="working")
+    worker, evaluator = uuid.uuid4(), uuid.uuid4()
+    fields = dict(kind="pm-worker", lane="claude", title="Add the chart", brief=BRIEF,
+                  acceptance=["The chart renders for week 9", "pytest is green"],
+                  evaluator="pm-evaluate", status="evaluating", job_id=worker,
+                  eval_job_id=evaluator,
+                  job_ids=[{"job": str(worker), "role": "worker", "round": 1},
+                           {"job": str(evaluator), "role": "evaluator", "round": 1}],
+                  evidence={"tests": [], "base_sha": "abc1234", "denied": 0})
+    fields.update(over)
+    return request, await ledger.create_order("atlas", request.id, fields)
+
+
+def test_tools_are_listed_by_role():
+    from src.runner import mcp_desk
+    pm = [s.name for s in tools.specs_for("pm")]
+    assert {"open_work_order", "cancel_work_order", "desk_order", "post_message"} <= set(pm)
+    assert "record_verdict" not in pm
+    assert [s.name for s in tools.specs_for("evaluator")] == ["desk_order", "record_verdict"]
+    assert tools.specs_for("worker") == () and tools.specs_for("owner") == ()
+    worker_job = _job({"desk": {"role": "worker", "desk_id": "atlas"}})
+    assert mcp_desk.tool_names_for(worker_job) == ()
+    assert mcp_desk.tool_names_for(_job(PM_PAYLOAD, created_by="dispatch-mcp")) == ()   # forged
+    assert "mcp__desk__open_work_order" in mcp_desk.tool_names_for(_job(PM_PAYLOAD))
+
+
+async def test_the_single_entry_point_refuses_a_tool_outside_the_callers_role(ledger):
+    evaluator_job = _job({"desk": {"role": "evaluator", "desk_id": "atlas",
+                                   "order_id": str(uuid.uuid4()), "round": 1}})
+    for name in ("post_message", "open_work_order", "upsert_item", "record_delivery"):
+        out = await tools.call(name, evaluator_job, {"body": "hello", "reply_to": []})
+        assert out["is_error"] is True and "not available" in out["content"][0]["text"], name
+    out = await tools.call("record_verdict", _job(PM_PAYLOAD), {"verdict": "pass"})
+    assert out["is_error"] is True and "not available" in out["content"][0]["text"]
+    assert ledger.messages == [] and ledger.orders == []
+
+
+async def test_open_work_order_queues_it_and_moves_the_request_to_working(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    out = await tools.open_work_order(ctx, _order_args(request, eval_focus="code"))
+    order = ledger.orders[-1]
+    assert out == {"order_id": str(order.id), "sequence": 1, "status": "queued",
+                   "note": out["note"]} and "within a minute" in out["note"]
+    assert (order.kind, order.lane, order.status, order.round, order.max_rounds) == (
+        "pm-worker", "claude", "queued", 1, 2)
+    assert order.evaluator == "pm-evaluate" and order.eval_focus == "code"
+    assert order.item_id == request.id and order.desk_id == "atlas" and order.model is None
+    assert request.status == "working"
+    assert ledger.events[-1].event == "order_opened"
+    assert ledger.events[-1].data["order_id"] == str(order.id)
+    second = await tools.open_work_order(ctx, _order_args(
+        request, title="Second", depends_on=[str(order.id)], model="claude-opus-5"))
+    assert second["sequence"] == 2 and ledger.orders[-1].depends_on == [str(order.id)]
+    assert ledger.orders[-1].model == "claude-opus-5"
+
+
+async def test_open_work_order_refusals(ledger, monkeypatch):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    stream = await ledger.create_item("atlas", "workstream", {"title": "Loop"},
+                                      created_by="pm:Ledger")
+    theirs = await _request(ledger, desk_id="pickem")
+    delivered = await _request(ledger, status="delivered")
+    cases = [
+        (_order_args(stream), "open request"),
+        (_order_args(theirs), "another desk"),
+        (_order_args(delivered), "already delivered"),
+        (_order_args(request, kind="app-patch"), "not on this desk's list"),
+        (_order_args(request, kind="mm-execute"), "may not be ordered"),
+        (_order_args(request, brief="fix it"), "brief"),
+        (_order_args(request, lane="gpt"), "claude lane"),
+        (_order_args(request, model="codex/gpt-6-sol"), "model"),
+        (_order_args(request, model="claude-nonexistent"), "model"),
+        (_order_args(request, evaluator="pm"), "evaluator"),
+        (_order_args(request, evaluator="app-patch"), "evaluator"),
+        (_order_args(request, evaluator="no-such-skill"), "evaluator"),
+        (_order_args(request, depends_on=[str(uuid.uuid4())]), "depends_on"),
+        (_order_args(request, kind="deploy-director", brief="atlas", acceptance=[]), "deploy"),
+        ({"title": "x", "brief": BRIEF, "acceptance": ["a"]}, "id"),
+    ]
+    for args, message in cases:
+        with pytest.raises(ToolRefused, match=message):
+            await tools.open_work_order(ctx, args)
+    assert ledger.orders == [] and request.status == "planned"
+
+
+async def test_opening_the_seventh_order_is_refused(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    for n in range(6):
+        await tools.open_work_order(ctx, _order_args(request, title=f"Order {n}"))
+    ledger.orders[0].status = "failed"            # a failed order still counts: no loops
+    ledger.orders[1].status = "passed"
+    with pytest.raises(ToolRefused, match="6 orders"):
+        await tools.open_work_order(ctx, _order_args(request, title="Seventh"))
+    ledger.orders[2].status = "cancelled"         # a cancelled one frees its place
+    await tools.open_work_order(ctx, _order_args(request, title="Seventh"))
+    assert len(ledger.orders) == 7
+
+
+async def test_the_kill_switch_refuses_new_orders_but_reads_work(ledger, monkeypatch):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    await tools.open_work_order(ctx, _order_args(request))
+    monkeypatch.setattr(tools.settings, "desk_orders_enabled", False)
+    with pytest.raises(ToolRefused, match="DESK_ORDERS_ENABLED=0"):
+        await tools.open_work_order(ctx, _order_args(request, title="Another"))
+    assert (await tools.desk_order(ctx, {"id": str(ledger.orders[0].id)}))["status"] == "queued"
+    assert (await tools.desk_brief(ctx, {}))["orders_enabled"] is False
+
+
+async def test_a_request_paused_for_spend_takes_no_new_orders(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    await ledger.create_item("atlas", "owner_action", {
+        "title": "This request has cost $26 so far", "source_ref": f"desk:spend:{request.id}"},
+        created_by="tick")
+    with pytest.raises(ToolRefused, match="paused"):
+        await tools.open_work_order(ctx, _order_args(request))
+
+
+async def test_cancel_work_order_stops_the_order_and_its_live_job(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger, status="working")
+    job = ledger.add_job(kind="pm-worker", status="running", payload={
+        "desk": {"role": "worker", "desk_id": "atlas"}})
+    order = await ledger.create_order("atlas", request.id, dict(
+        kind="pm-worker", title="Add the chart", brief=BRIEF, status="running", job_id=job.id,
+        job_ids=[{"job": str(job.id), "role": "worker", "round": 1}]))
+    out = await tools.cancel_work_order(ctx, {"order_id": str(order.id),
+                                              "reason": "the owner changed their mind"})
+    assert out["status"] == "cancelled" and order.status == "cancelled"
+    assert order.finished_at is not None
+    assert order.evidence["cancel_reason"] == "the owner changed their mind"
+    assert ledger.cancelled_jobs == [(job.id, "desk")]
+    with pytest.raises(ToolRefused, match="already"):
+        await tools.cancel_work_order(ctx, {"order_id": str(order.id), "reason": "again"})
+    theirs = await ledger.create_order("pickem", (await _request(ledger, "pickem")).id, dict(
+        kind="pm-worker", title="x", brief=BRIEF))
+    with pytest.raises(ToolRefused, match="another desk"):
+        await tools.cancel_work_order(ctx, {"order_id": str(theirs.id), "reason": "no"})
+    with pytest.raises(ToolRefused, match="reason"):
+        await tools.cancel_work_order(ctx, {"order_id": str(theirs.id)})
+
+
+async def test_desk_order_shows_the_order_its_request_and_its_jobs(ledger):
+    request, order = await _evaluating(ledger)
+    worker = ledger.add_job(id=order.job_id, kind="pm-worker", status="completed",
+                            cost_usd_list=6.5, terminal_reason="ok")
+    out = await tools.desk_order(_ctx(ledger), {"id": str(order.id)})
+    assert out["id"] == str(order.id) and out["status"] == "evaluating" and out["round"] == 1
+    assert out["request"] == {"id": str(request.id), "title": request.title,
+                              "body": request.body}
+    assert out["acceptance"] == order.acceptance and out["brief"] == BRIEF
+    assert out["commit_trailers"] == [f"Desk-Order: {order.id}", f"Job: {worker.id}"]
+    assert [(j["role"], j["round"], j["status"]) for j in out["jobs"]] == [
+        ("worker", 1, "completed"), ("evaluator", 1, "unknown")]
+    assert out["evidence"]["base_sha"] == "abc1234"
+    # the evaluator gets ITS order without naming it, and no other
+    assert (await tools.desk_order(_evaluator_ctx(ledger, order), {}))["id"] == str(order.id)
+    _, other = await _evaluating(ledger)
+    with pytest.raises(ToolRefused, match="your own order"):
+        await tools.desk_order(_evaluator_ctx(ledger, order), {"id": str(other.id)})
+    with pytest.raises(ToolRefused, match="another desk"):
+        await tools.desk_order(_ctx(ledger, "pickem"), {"id": str(order.id)})
+    with pytest.raises(ToolRefused, match="no work order"):
+        await tools.desk_order(_ctx(ledger), {"id": str(uuid.uuid4())})
+
+
+async def test_record_verdict_fail_keeps_the_findings_for_the_next_worker(ledger):
+    _, order = await _evaluating(ledger)
+    out = await tools.record_verdict(_evaluator_ctx(ledger, order), {
+        "verdict": "fail",
+        "findings": ["The chart is empty for week 9 (app/web/standings.py:88)"],
+        "evidence": {"checked": ["1: opened /standings?week=9, no bars", "2: suite green"],
+                     "commits": ["abc1234"]}})
+    assert out == {"recorded": "fail", "round": 1}
+    assert order.verdict == "fail" and order.status == "evaluating"     # the tick moves it
+    assert order.findings == ["The chart is empty for week 9 (app/web/standings.py:88)"]
+    assert order.evidence["verdict_round"] == 1 and order.evidence["base_sha"] == "abc1234"
+    assert order.evidence["checked"][0].startswith("1: opened")
+    assert ledger.events[-1].event == "verdict_recorded"
+
+
+async def test_record_verdict_pass_needs_every_criterion_checked(ledger):
+    _, order = await _evaluating(ledger)
+    ctx = _evaluator_ctx(ledger, order)
+    with pytest.raises(ToolRefused, match="every criterion"):
+        await tools.record_verdict(ctx, {"verdict": "pass",
+                                         "evidence": {"checked": ["1: looks fine"]}})
+    with pytest.raises(ToolRefused, match="finding"):
+        await tools.record_verdict(ctx, {"verdict": "fail", "findings": []})
+    with pytest.raises(ToolRefused, match="pass or fail"):
+        await tools.record_verdict(ctx, {"verdict": "maybe"})
+    assert order.verdict is None
+    out = await tools.record_verdict(ctx, {"verdict": "pass", "evidence": {
+        "checked": ["1: bars for all 9 weeks", "2: DESK-TEST exit=0"], "commits": ["abc1234"]}})
+    assert out["recorded"] == "pass" and order.verdict == "pass"
+
+
+async def test_a_verdict_is_taken_only_from_the_orders_current_evaluator(ledger):
+    _, order = await _evaluating(ledger)
+    good = {"verdict": "pass", "evidence": {"checked": ["1: ok", "2: ok"]}}
+    # a manager
+    with pytest.raises(ToolRefused, match="evaluator"):
+        await tools.record_verdict(_ctx(ledger), good)
+    # an evaluator session that is not this order's current evaluator job
+    with pytest.raises(ToolRefused, match="current evaluator"):
+        await tools.record_verdict(_evaluator_ctx(ledger, order, job_id=uuid.uuid4()), good)
+    # another order's evaluator naming this order in its payload is the same case
+    _, other = await _evaluating(ledger)
+    stolen = ToolContext(desk_id="atlas", role="evaluator", mode="",
+                         job_id=str(other.eval_job_id), order_id=str(order.id))
+    with pytest.raises(ToolRefused, match="current evaluator"):
+        await tools.record_verdict(stolen, good)
+    # another desk
+    foreign = ToolContext(desk_id="pickem", role="evaluator", mode="",
+                          job_id=str(order.eval_job_id), order_id=str(order.id))
+    with pytest.raises(ToolRefused, match="another desk"):
+        await tools.record_verdict(foreign, good)
+    assert order.verdict is None
+
+
+async def test_a_second_verdict_for_the_same_round_does_not_replace_the_first(ledger):
+    _, order = await _evaluating(ledger)
+    ctx = _evaluator_ctx(ledger, order)
+    await tools.record_verdict(ctx, {"verdict": "fail", "findings": ["Empty chart"]})
+    with pytest.raises(ToolRefused, match="already recorded"):
+        await tools.record_verdict(ctx, {"verdict": "pass",
+                                         "evidence": {"checked": ["1: ok", "2: ok"]}})
+    assert order.verdict == "fail" and order.findings == ["Empty chart"]
+
+
+async def test_a_verdict_after_the_order_left_evaluating_is_refused(ledger):
+    _, order = await _evaluating(ledger, status="cancelled")
+    with pytest.raises(ToolRefused, match="no longer being evaluated"):
+        await tools.record_verdict(_evaluator_ctx(ledger, order), {
+            "verdict": "pass", "evidence": {"checked": ["1: ok", "2: ok"]}})
+    assert order.verdict is None
+
+
+async def test_a_verdict_from_round_one_does_not_block_round_twos(ledger):
+    _, order = await _evaluating(ledger, round=2, verdict="fail",
+                                 findings=["Empty chart"],
+                                 evidence={"verdict_round": 1, "base_sha": "abc1234"})
+    out = await tools.record_verdict(_evaluator_ctx(ledger, order), {
+        "verdict": "pass", "evidence": {"checked": ["1: bars now", "2: green"]}})
+    assert out == {"recorded": "pass", "round": 2}
+    assert order.verdict == "pass" and order.evidence["verdict_round"] == 2
+
+
+async def test_desk_brief_lists_open_orders_and_the_days_budget(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    await tools.open_work_order(ctx, _order_args(request))
+    brief = await tools.desk_brief(ctx, {})
+    assert brief["orders_enabled"] is True
+    assert [(o["title"], o["status"], o["request"]) for o in brief["orders"]] == [
+        ("Add the chart", "queued", str(request.id))]
+    assert brief["order_kinds"] == ["pm-worker", "deploy-director"]
+    assert brief["budget"]["worker_jobs_today"] == 0 and brief["budget"]["worker_jobs_cap"] == 8
+    assert brief["triggers"] == []

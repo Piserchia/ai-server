@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 6: the order tools and the evaluator's verdict
+
+**Agent task**: Project Desk phase 2, plan task 6.
+**Files changed**: `src/desk/tools.py` (`open_work_order`, `cancel_work_order`, `desk_order`, `record_verdict`, `ToolSpec.roles`, `specs_for`, `desk_brief` gains `orders` / `order_kinds` / `triggers` / the day's worker-job count), `src/desk/actions.py` (`cancel_order`), `src/runner/mcp_desk.py` (`tool_names_for`, the server lists a role's tools only), `src/runner/session.py` (allowed tools by role), tests.
+**Why**: the manager's only dispatch channel and the evaluator's only write, each checked on the server: a manager cannot be talked into ordering what its desk may not, and a verdict cannot be forged or replayed.
+**Side effects**: `desk_brief.orders_enabled` now reflects `DESK_ORDERS_ENABLED` (it was a constant `false`). Orders can be opened but nothing advances them until task 7; deploy orders stay refused until task 10; the `gpt` lane until milestone 2. `tools.call` now carries the whole context forward (`dataclasses.replace`) instead of rebuilding it.
+**Gotchas discovered**: the cap of six counts every order of a request except a cancelled one — counting only open ones would let a manager loop by failing and re-opening.
+
 ## 2026-12-04 — Phase 2, task 5: the `pm-worker` and `pm-evaluate` skills
 
 **Agent task**: Project Desk phase 2, plan task 5.

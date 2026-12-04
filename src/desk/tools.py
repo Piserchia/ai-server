@@ -20,16 +20,18 @@ import json
 import logging
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 from src import audit_log
 from src.config import settings
-from src.desk import rules, store
+from src.desk import actions, orders, rules, store
 from src.desk.collector import pick_repo_path
 from src.desk.config import DEFAULT_DESK, DeskConfigError, DeskSpec, desk_for_job, load_desks
 from src.desk.store import LedgerUnavailable
+from src.registry import models as models_registry
+from src.registry import skills as skills_registry
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +59,7 @@ class ToolContext:
     item_id: str | None = None
     order_id: str | None = None
     round: int | None = None
+    triggers: tuple = ()          # why this wake happened (review mode): [{"item_id", "why"}]
 
 
 class ToolRefused(ValueError):
@@ -69,6 +72,7 @@ class ToolSpec:
     description: str
     schema: dict[str, Any]
     handler: Callable[[ToolContext, dict[str, Any]], Awaitable[dict[str, Any]]]
+    roles: tuple[str, ...] = ("pm",)       # which desk roles are given this tool
 
 
 # ── Context ─────────────────────────────────────────────────────────────────
@@ -93,7 +97,9 @@ def context_from_job(job: Any) -> ToolContext | None:
                        job_id=str(job.id),
                        item_id=str(desk["item_id"]) if desk.get("item_id") else None,
                        order_id=str(desk["order_id"]) if desk.get("order_id") else None,
-                       round=round_ if isinstance(round_, int) else None)
+                       round=round_ if isinstance(round_, int) else None,
+                       triggers=tuple(t for t in (desk.get("triggers") or [])
+                                      if isinstance(t, dict)))
 
 
 def _require_pm(ctx: ToolContext) -> None:
@@ -242,9 +248,18 @@ async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
                                "delivered_at": _iso(d.delivered_at),
                                "dedupe_key": d.dedupe_key} for d in deliveries],
         "lessons": [],
-        "orders_enabled": False,
+        "orders_enabled": bool(settings.desk_orders_enabled),
+        "order_kinds": list(desk.order_kinds),
+        "orders": [{"id": str(o.id), "request": str(o.item_id), "title": o.title,
+                    "kind": o.kind, "lane": o.lane, "status": o.status, "round": o.round,
+                    "age": rules.humanize_age(o.updated_at, now)}
+                   for o in await store.list_orders(desk_id=ctx.desk_id, open_only=True)],
+        "triggers": [dict(t) for t in ctx.triggers],
         "budget": {"week_overhead_usd": round(overhead, 2),
-                   "limit_usd": float(settings.desk_weekly_budget_usd)},
+                   "limit_usd": float(settings.desk_weekly_budget_usd),
+                   "worker_jobs_today": await store.worker_jobs_since(
+                       ctx.desk_id, now.replace(hour=0, minute=0, second=0, microsecond=0)),
+                   "worker_jobs_cap": int(settings.desk_worker_jobs_per_day)},
     }
 
 
@@ -621,6 +636,209 @@ async def set_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     return {"saved": True, "chars": len(brief)}
 
 
+# ── Work orders (phase 2) ───────────────────────────────────────────────────
+
+_OPEN_NOTE = ("The Desk starts it within a minute, has a separate evaluator check it, and "
+              "wakes you when it passes or fails. Do not wait for it in this session.")
+SPEND_SOURCE_PREFIX = "desk:spend:"        # an open card with this source = paused for spend
+_MAX_FINDINGS = 12
+
+
+async def _own_order(ctx: ToolContext, value: Any) -> Any:
+    order = await store.get_order(_id(value, "order_id"))
+    if order is None:
+        raise ToolRefused("there is no work order with that id")
+    if order.desk_id != ctx.desk_id:
+        raise ToolRefused("that work order belongs to another desk")
+    return order
+
+
+def _order_model(value: Any) -> str | None:
+    """A model a manager names for one order: an enabled Anthropic model."""
+    if not value:
+        return None
+    try:
+        ref = models_registry.resolve_enabled(str(value).strip())
+    except Exception:
+        raise ToolRefused(f"model `{value}` is not an enabled model") from None
+    if ref.provider != "anthropic":
+        raise ToolRefused(f"model `{value}` is another vendor's; a lane is chosen with `lane`, "
+                          f"never with `model`")
+    return ref.model_id
+
+
+def _order_evaluator(value: Any) -> str:
+    """The evaluator skill of an order: the default, or any skill built for
+    the job — tagged `desk-evaluator`, read-only, on an Anthropic model
+    (INV-21: other vendors never evaluate)."""
+    name = orders.normalize_kind(value) if value else orders.DEFAULT_EVALUATOR
+    cfg = skills_registry.load(name)
+    if (cfg is None or "desk-evaluator" not in (cfg.tags or [])
+            or cfg.privilege_class != "read-only" or cfg.provider != "anthropic"):
+        raise ToolRefused(f"evaluator `{name}` is not a read-only skill tagged "
+                          f"`desk-evaluator` on an Anthropic model")
+    return name
+
+
+async def open_work_order(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require_pm(ctx)
+    if not settings.desk_orders_enabled:
+        raise ToolRefused("work orders are switched off (DESK_ORDERS_ENABLED=0). Record the "
+                          "request and its plan; nothing can be built from the Desk right now")
+    desk = _desk(ctx)
+    item = await _own_item(ctx, args.get("item_id"))
+    if item.kind != "request" or not rules.is_open(item.status):
+        raise ToolRefused("a work order belongs to an open request on your board: pass the "
+                          "request's id as item_id")
+    if item.status == "delivered":
+        raise ToolRefused("that request is already delivered; the owner reopens it with "
+                          "feedback if it is not right")
+    if await store.open_item_by_source(ctx.desk_id, f"{SPEND_SOURCE_PREFIX}{item.id}"):
+        raise ToolRefused("that request is paused: it passed its spend limit and the owner "
+                          "has been asked whether to continue")
+    existing = await store.list_orders(item_id=item.id)
+    acceptance = args.get("acceptance")
+    fields: dict[str, Any] = {
+        "kind": orders.normalize_kind(args.get("kind") or orders.DEFAULT_KIND),
+        "lane": str(args.get("lane") or "claude").strip(),
+        "title": rules.clip(str(args.get("title") or ""), rules.MAX_TITLE) or "",
+        "brief": rules.clip(str(args.get("brief") or ""), rules.MAX_BODY) or "",
+        "acceptance": ([str(a).strip() for a in acceptance if str(a).strip()]
+                       if isinstance(acceptance, list) else acceptance),
+        "eval_focus": (str(args["eval_focus"]).strip() or None) if args.get("eval_focus") else None,
+        "depends_on": [str(d) for d in (args.get("depends_on") or [])],
+    }
+    errors = orders.validate_order(
+        fields, allowed_kinds=desk.order_kinds,
+        sibling_ids={str(o.id) for o in existing},
+        # every order but a cancelled one counts: a failed order must not buy a seventh
+        open_orders_on_item=sum(1 for o in existing if o.status != "cancelled"),
+        per_request_cap=int(settings.desk_orders_per_request))
+    if errors:
+        raise ToolRefused("; ".join(errors))
+    if fields["lane"] != "claude":
+        raise ToolRefused("only the claude lane is open so far; the gpt lane arrives with the "
+                          "next milestone")
+    if fields["kind"] in orders.NO_EVALUATOR_KINDS:
+        raise ToolRefused("deploy orders are not switched on yet")
+    fields["model"] = _order_model(args.get("model"))
+    fields["evaluator"] = _order_evaluator(args.get("evaluator"))
+    order = await store.create_order(ctx.desk_id, item.id, {**fields, "status": "queued"})
+    if item.status != "working":
+        await store.update_item(item.id, {"status": "working", "blocked_on": None,
+                                          "blocked_reason": None})
+    await _log(ctx, "order_opened", item_id=item.id,
+               data={"order_id": str(order.id), "kind": order.kind, "lane": order.lane})
+    return {"order_id": str(order.id), "sequence": len(existing) + 1, "status": order.status,
+            "note": _OPEN_NOTE}
+
+
+async def cancel_work_order(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    _require_pm(ctx)
+    reason = rules.clip(str(args.get("reason") or ""), 500)
+    if not reason:
+        raise ToolRefused("say why: reason is required")
+    order = await _own_order(ctx, args.get("order_id"))
+    if order.status not in orders.ORDER_OPEN:
+        raise ToolRefused(f"that order is already {order.status}")
+    cancelled = await actions.cancel_order(order, reason=reason,
+                                           actor=f"pm:{ctx.manager_name or 'unknown'}")
+    if cancelled is None:
+        raise ToolRefused("that order changed while you were cancelling it; read it again "
+                          "with desk_order")
+    return {"order_id": str(order.id), "status": "cancelled"}
+
+
+async def desk_order(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    if ctx.role == "evaluator":
+        wanted = args.get("id") or ctx.order_id
+        if not ctx.order_id or str(wanted) != str(ctx.order_id):
+            raise ToolRefused("an evaluator reads your own order only: call desk_order with "
+                              "no id")
+    else:
+        _require_pm(ctx)
+        wanted = args.get("id")
+    order = await _own_order(ctx, wanted)
+    request = await store.get_item(order.item_id)
+    history = list(order.job_ids or [])
+    jobs = await store.get_jobs([e.get("job") for e in history])
+    now = datetime.now(timezone.utc)
+    job_rows = []
+    for entry in history:
+        job = jobs.get(_id(entry.get("job"), "job id")) if entry.get("job") else None
+        job_rows.append({
+            "id": str(entry.get("job")), "role": entry.get("role"), "round": entry.get("round"),
+            "status": job.status if job else "unknown",
+            "terminal_reason": getattr(job, "terminal_reason", None) if job else None,
+            "cost_usd_list": float(job.cost_usd_list) if job and job.cost_usd_list else None,
+            "summary": rules.clip(str(((job.result or {}) if job else {}).get("summary") or ""),
+                                  1500) if job else None,
+        })
+    worker_ids = [str(e.get("job")) for e in history if e.get("role") == "worker"]
+    commits = await store.commits_for_order(order.desk_id, order.id, worker_ids)
+    return {
+        "id": str(order.id), "title": order.title, "kind": order.kind, "lane": order.lane,
+        "status": order.status, "round": order.round, "max_rounds": order.max_rounds,
+        "request": ({"id": str(request.id), "title": request.title, "body": request.body}
+                    if request else None),
+        "brief": order.brief, "acceptance": list(order.acceptance or []),
+        "eval_focus": order.eval_focus, "evaluator": order.evaluator, "model": order.model,
+        "depends_on": list(order.depends_on or []),
+        "commit_trailers": [f"Desk-Order: {order.id}"] + [f"Job: {j}" for j in worker_ids],
+        "commits": [{"sha": c.sha[:12], "subject": c.subject,
+                     "age": rules.humanize_age(c.committed_at, now)} for c in commits[:20]],
+        "jobs": job_rows,
+        "evidence": order.evidence or {},
+        "verdict": orders.current_verdict(order), "findings": list(order.findings or []),
+        "updated": rules.humanize_age(order.updated_at, now),
+    }
+
+
+async def record_verdict(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
+    if ctx.role != "evaluator" or not ctx.order_id:
+        raise ToolRefused("only the evaluator of a work order records a verdict")
+    order = await _own_order(ctx, ctx.order_id)
+    if not order.eval_job_id or str(order.eval_job_id) != str(ctx.job_id):
+        raise ToolRefused("this session is not the current evaluator of that order, so its "
+                          "verdict is not taken")
+    if order.status != "evaluating":
+        raise ToolRefused(f"that order is no longer being evaluated (it is {order.status}); "
+                          f"record nothing and say so in your final message")
+    if orders.current_verdict(order) is not None:
+        raise ToolRefused(f"a verdict for round {order.round} is already recorded "
+                          f"({order.verdict}); it stands")
+    verdict = str(args.get("verdict") or "").strip().lower()
+    if verdict not in orders.VERDICTS:
+        raise ToolRefused("verdict must be pass or fail")
+    raw_findings = args.get("findings") if isinstance(args.get("findings"), list) else []
+    findings = [f for f in (rules.clip(str(x), 1000) for x in raw_findings[:_MAX_FINDINGS]) if f]
+    given = args.get("evidence") if isinstance(args.get("evidence"), dict) else {}
+    checked = [c for c in (rules.clip(str(x), 600) for x in (given.get("checked") or [])
+                           if isinstance(given.get("checked"), list)) if c][:rules.MAX_LIST]
+    commits = [str(c)[:40] for c in (given.get("commits") or [])
+               if isinstance(given.get("commits"), list)][:rules.MAX_LIST]
+    criteria = len(order.acceptance or [])
+    if verdict == "fail" and not findings:
+        raise ToolRefused("a fail needs at least one finding: what is wrong, where, and what "
+                          "done looks like — the next worker sees only these")
+    if verdict == "pass" and len(checked) < criteria:
+        raise ToolRefused(f"a pass needs every criterion checked: evidence.checked has "
+                          f"{len(checked)} entries for {criteria} criteria")
+    evidence = {**(order.evidence or {}), "verdict_round": order.round, "checked": checked,
+                "commits": commits}
+    updated = await store.update_order(
+        order.id, {"verdict": verdict, "findings": findings, "evidence": evidence},
+        expect_status="evaluating")
+    if updated is None:
+        raise ToolRefused("that order stopped being evaluated while you were recording; "
+                          "nothing was recorded")
+    await store.log_event(order.desk_id, "evaluator", "verdict_recorded",
+                          item_id=order.item_id, order_id=order.id, job_id=_job_uuid(ctx),
+                          data={"order_id": str(order.id), "verdict": verdict,
+                                "round": order.round, "findings": len(findings)})
+    return {"recorded": verdict, "round": order.round}
+
+
 # ── Specs ───────────────────────────────────────────────────────────────────
 
 _STR = {"type": "string"}
@@ -732,9 +950,65 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "Replace your standing brief: ten lines or fewer on what this project is, how it "
         "ships and what to watch. You read it back at the start of every session.",
         _schema({"brief": _STR}, ("brief",)), set_brief),
+    ToolSpec(
+        "open_work_order",
+        "Have one piece of a request built. The ONLY way you start work. A worker builds it "
+        "from your brief, a separate evaluator checks it against your acceptance criteria, "
+        "and a failed first round is fixed once automatically. The brief must stand alone "
+        "(goal, context, constraints): the worker sees it and the owner's request, nothing "
+        "else of your session. One order per independently checkable piece; at most six per "
+        "request.",
+        _schema({"item_id": {"type": "string", "description": "the request this belongs to"},
+                 "title": _STR, "brief": _STR,
+                 "acceptance": {**_STR_LIST,
+                                "description": "what the evaluator checks, one checkable "
+                                               "statement each"},
+                 "kind": {"type": "string",
+                          "description": "the worker skill; default pm-worker. Must be on "
+                                         "your desk's list (desk_brief → order_kinds)"},
+                 "lane": {"type": "string", "enum": list(orders.LANES)},
+                 "eval_focus": {"type": "string", "enum": list(orders.EVAL_FOCUS)},
+                 "evaluator": {"type": "string",
+                               "description": "a read-only skill tagged desk-evaluator; "
+                                              "default pm-evaluate"},
+                 "depends_on": {**_STR_LIST,
+                                "description": "ids of this request's orders that must pass "
+                                               "first"},
+                 "model": {"type": "string",
+                           "description": "an Anthropic model for the worker, only when the "
+                                          "default has already failed this work"}},
+                ("item_id", "title", "brief")), open_work_order),
+    ToolSpec(
+        "cancel_work_order",
+        "Stop an order that is queued, running or being evaluated, and its live job. Say why.",
+        _schema({"order_id": _STR, "reason": _STR}, ("order_id", "reason")), cancel_work_order),
+    ToolSpec(
+        "desk_order",
+        "One work order in full: the request, brief and criteria, its jobs round by round, "
+        "what is on record from the worker, its commits, the verdict and findings. An "
+        "evaluator calls it with no id to get its own order.",
+        _schema({"id": {"type": "string", "description": "the order id (managers)"}}),
+        desk_order, roles=("pm", "evaluator")),
+    ToolSpec(
+        "record_verdict",
+        "Evaluators only, exactly once per round: pass only when every acceptance criterion "
+        "is met. evidence.checked has one entry per criterion saying what you looked at and "
+        "saw. A fail needs findings written for the next worker: what is wrong, where, what "
+        "done looks like.",
+        _schema({"verdict": {"type": "string", "enum": list(orders.VERDICTS)},
+                 "findings": _STR_LIST,
+                 "evidence": {"type": "object", "properties": {
+                     "checked": _STR_LIST, "commits": _STR_LIST}}},
+                ("verdict",)), record_verdict, roles=("evaluator",)),
 )
 
 _BY_NAME = {spec.name: spec for spec in TOOL_SPECS}
+
+
+def specs_for(role: str | None) -> tuple[ToolSpec, ...]:
+    """The tools a desk role is given. A worker gets none: it builds, it does
+    not report or order."""
+    return tuple(spec for spec in TOOL_SPECS if role in spec.roles)
 
 
 # ── The one entry point the MCP adapter calls ───────────────────────────────
@@ -765,11 +1039,12 @@ async def call(name: str, job: Any, args: dict[str, Any] | None) -> dict[str, An
             # The kill switch stops sessions already running, not only new wakes.
             return _text("The Desk is switched off (DESK_ENABLED=0). Nothing was read or "
                          "changed. Stop here and say so in your final message.", error=True)
+        if ctx.role not in spec.roles:
+            return _text(f"Refused: `{name}` is not available to a desk {ctx.role}",
+                         error=True)
         manager = await store.current_manager(ctx.desk_id)
         if manager is not None:
-            ctx = ToolContext(desk_id=ctx.desk_id, role=ctx.role, mode=ctx.mode,
-                              job_id=ctx.job_id, manager_id=str(manager.id),
-                              manager_name=manager.name)
+            ctx = replace(ctx, manager_id=str(manager.id), manager_name=manager.name)
         result = await spec.handler(ctx, dict(args or {}))
         ok = True
         return _text(render(result))
