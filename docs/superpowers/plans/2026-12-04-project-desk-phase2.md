@@ -544,3 +544,13 @@ More deferred minors from that look, all the safe direction:
 16. A director that dispatched a deploy as kind `task` (its skill forbids
     it; production has none) would fail its order: the safe direction.
 
+### Pushed 2026-12-04 13:49 EST (`origin/main` = `d53e27c`)
+
+The reviewer's last check covered the hardening commit and the merge of
+`origin/main`: "LGTM — `38629a5..d53e27c` is cleared to push to main". It
+found one more non-blocking line in that hardening: expanding `~` on the
+SCRIPT token (after the lexer has removed the quotes) accepted a decoy at
+`./~/<the wrapper's path>` in a worker's clone. Exactly the cleared commit
+was pushed; the one-line fix (compare the script as typed) is the next
+commit on the branch and ships with the next reviewed change.
+

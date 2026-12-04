@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — the test wrapper's path is compared as typed
+
+**Agent task**: Project Desk phase 2 — the one non-blocking finding of the reviewer's last check before the milestone 1 push.
+**Files changed**: `src/desk/orders.py` (`plain_wrapper_call`: no `~` expansion on the script token), tests, this module's `CONTEXT.md`, the plan.
+**Why**: the lexer removes quotes, so a quoted `~/…/scripts/desk-test.sh` — which a shell runs as a folder called `~` in the worker's clone — was expanded to the server's path and counted as the real wrapper.
+**Side effects**: a worker that types the wrapper as `~/…` (not how the brief gives it) gets a line shown as its claim.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Phase 2, milestone 1: two hardenings from the reviewer's third look
 
 **Agent task**: Project Desk phase 2, plan task 12 — the reviewer cleared `38629a5..97ca658` ("LGTM") and suggested two small changes to `orders.plain_wrapper_call`.

@@ -392,8 +392,9 @@ def plain_wrapper_call(command: str, label: str, wrapper: str | None = None) -> 
     line the script's own word about what ran.
 
     `wrapper` is the server's script, path and all; without it any path ending
-    in `TEST_WRAPPER` is accepted. One `cd <a literal place> &&` may come
-    first (it prints nothing, and most workers type one). Anything else — a
+    in `TEST_WRAPPER` is accepted. One `cd <one place> &&` may come first
+    (it prints nothing a DESK-TEST line could be mistaken for, and most
+    workers type one). Anything else — a
     typed line, any other command in front, a pipe behind, a command
     substitution anywhere, a file of the same name in the worker's clone —
     is not."""
@@ -413,14 +414,18 @@ def plain_wrapper_call(command: str, label: str, wrapper: str | None = None) -> 
         tokens = tokens[3:]                  # `cd -` prints where it went; a plain cd does not
     if len(tokens) < 3 or tokens[0] != "bash":
         return False
-    # The shell expands a leading `~/` before the script sees it, so the label
-    # on the line holds the expanded path; compare like with like.
-    script = os.path.expanduser(tokens[1])
+    # The script is compared AS TYPED: the lexer has removed the quotes, and a
+    # quoted `~` is not the home directory to a shell but a folder called `~`
+    # in the clone. The brief gives the absolute path.
+    script = tokens[1]
     if wrapper is not None:
         if script != wrapper:
             return False
     elif not script.endswith("/" + TEST_WRAPPER):
         return False
+    # An ARGUMENT's leading `~/` is expanded by the shell before the script
+    # sees it, so the label on the line holds the expanded path; compare like
+    # with like. (Getting this wrong only makes an honest line read as a claim.)
     args = [os.path.expanduser(token) for token in tokens[2:]]
     if any(_SHELL_OPERATOR.match(token) for token in args):
         return False

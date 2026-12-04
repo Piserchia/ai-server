@@ -415,15 +415,31 @@ def test_a_command_substitution_anywhere_is_never_a_plain_call(command, label):
     assert found["tests"][0]["wrapped"] is False
 
 
-def test_a_home_relative_path_is_compared_as_the_shell_expands_it(monkeypatch):
+def test_a_home_relative_argument_is_compared_as_the_shell_expands_it(monkeypatch):
     # The shell expands `~/` before the wrapper sees it, so the label on the
     # line holds the expanded path.
     monkeypatch.setenv("HOME", "/Users/owner")
     wrapper = "/Users/owner/ai server/scripts/desk-test.sh"
     found = orders.evidence_from_audit(
-        _audit("bash ~/'ai server'/scripts/desk-test.sh pytest -q ~/clone/tests",
+        _audit(f'bash "{wrapper}" pytest -q ~/clone/tests',
                "DESK-TEST exit=0 cmd=pytest -q /Users/owner/clone/tests"), wrapper=wrapper)
     assert found["tests"][0]["wrapped"] is True
+
+
+@pytest.mark.parametrize("script", [
+    '"~/ai server/scripts/desk-test.sh"',       # quoted: the shell runs ./~/ai server/… in the clone
+    "\\~/ai\\ server/scripts/desk-test.sh",       # escaped: the same
+    "~/'ai server'/scripts/desk-test.sh",       # unquoted: genuine, but not how the brief gives it
+])
+def test_the_script_itself_is_compared_as_typed(script, monkeypatch):
+    # Fourth look: the lexer removes the quotes, so expanding `~` on the script
+    # token accepted a decoy at `./~/<the wrapper's path under home>` in the
+    # worker's clone. The brief gives the absolute path; nothing else counts.
+    monkeypatch.setenv("HOME", "/Users/owner")
+    wrapper = "/Users/owner/ai server/scripts/desk-test.sh"
+    found = orders.evidence_from_audit(
+        _audit(f"bash {script} pytest -q", "DESK-TEST exit=0 cmd=pytest -q"), wrapper=wrapper)
+    assert found["tests"][0]["wrapped"] is False
 
 
 def test_without_the_servers_path_any_wrapper_of_that_name_is_accepted():
