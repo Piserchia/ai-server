@@ -66,7 +66,7 @@ This must run before the pull so no runtime-written docs can be lost.
 cd "$SRV"
 BEFORE=$(git rev-parse --short HEAD)
 git stash push -m "server-deploy doc drift $(date -u +%F)" \
-  -- .context docs/Troubleshooting.md skills 2>/dev/null || true
+  -- .context docs/TROUBLESHOOTING.md skills 2>/dev/null || true
 # (tracked changes only — git stash's default; --include-untracked=no is
 # invalid syntax and errored on every run, observed 2026-08-07)
 git pull --ff-only
@@ -163,7 +163,7 @@ for code that won't deploy.
 You are running **inside** the runner. `launchctl kickstart -k` on
 `com.assistant.runner` from this session kills your own session mid-job
 (exit 143 — see app-patch gotcha). The runner restart must therefore be
-**detached and delayed** so this job can finish recording itself first:
+**detached, and wait for this job to finish recording itself**:
 
 ```bash
 UID_N=$(id -u)
@@ -172,17 +172,26 @@ launchctl kickstart -k gui/$UID_N/com.assistant.bot
 sleep 3
 curl -so /dev/null -w '%{http_code}' --max-time 5 http://localhost:8080/health  # expect 200
 
-# Detached runner restart, 20s after this session ends:
-nohup /bin/bash -c "sleep 20 && launchctl kickstart -k gui/$UID_N/com.assistant.runner" \
-  >/dev/null 2>&1 &
+# Detached runner restart. The script waits until no `server-deploy` job is
+# `running` any more (that is: until THIS job has recorded itself), then
+# restarts the runner. It restarts after 4 minutes regardless.
+cd "$SRV" && nohup bash scripts/restart-runner-after-deploy.sh >/dev/null 2>&1 &
 ```
 
-### 5. Summary (final text — write it BEFORE the runner restart fires)
+**This is your last command.** Anything else you want to do or write down —
+a runtime GOTCHA, a task update — do it BEFORE this step. After it, the only
+thing left is the summary below. (Until 2026-12-03 this was a fixed
+`sleep 20`: a session that went on to write a note was killed mid-sentence,
+the deploy was recorded `failed` although it had succeeded, the owner got a
+failed-deploy message and the escalation re-ran it for nothing.)
+
+### 5. Summary (final text — the runner restart fires once you have written it)
 
 One paragraph: BEFORE→AFTER commits deployed, gate results, schedules seeded
 (note any new/changed rows from step 3b), web/bot restart +
-health code, and the line **"runner restart is scheduled detached in ~20s;
-verify with `/status` in a minute or check /health freshness"**. The external
+health code, and the line **"runner restart is scheduled detached and fires
+once this job has recorded itself; verify with `/status` in a minute or check
+/health freshness"**. The external
 heartbeat worker alerts if the runner fails to come back.
 
 If working inside a task, emit `task_complete` with that summary.
@@ -249,7 +258,8 @@ not a failure of yours. Never restart services on an un-green gate.
   tracked-file edit in `$SRV` is drift that blocks the next ff-only pull. (You
   are a `prod-operator` with broad access and no guard hooks yet — this rule is
   your containment until the P4 privilege guardrail lands.)
-- NEVER `launchctl kickstart` the runner synchronously — detached + delayed only
+- NEVER `launchctl kickstart` the runner synchronously — only through
+  `scripts/restart-runner-after-deploy.sh`, detached, as your last command
   (step 4). Never restart on an un-green gate.
 - Class-B/C fixes are **owner-notified, always** — a self-shipped server-code or
   migration change the owner didn't see would break the trust this lane runs on.
@@ -259,9 +269,12 @@ not a failure of yours. Never restart services on an un-green gate.
 
 ## Gotchas
 
-- **The runner restart races job completion.** The 20s nohup delay exists so
-  `_finish_job` + notifications complete before SIGTERM. If deploy summaries
-  ever stop arriving, suspect this window first.
+- **The runner restart must not race job completion.** The restart script
+  waits for this job to leave `running` (and 5 s more for its notice) before
+  it sends SIGTERM; it writes one line per run to
+  `volumes/logs/runner-restart.log`. If a deploy is ever recorded `failed`
+  with exit 143 again, read that log first: "max wait reached" means the
+  session was still working four minutes after scheduling the restart.
 - **Stash pop after pull**: only doc paths are stashed; a conflict means main
   already merged those learnings — keep main's version (step 1), never hand-merge
   in prod.

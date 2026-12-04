@@ -1,5 +1,16 @@
 # Changelog: hosting
 
+## 2026-12-04 — The post-deploy runner restart waits for the deploy job instead of 20 seconds
+
+**Agent task**: owner-approved fix to the protected `skills/server-deploy/SKILL.md` (asked and answered 2026-12-04: "Yes, fix both").
+**Files changed**:
+- `scripts/restart-runner-after-deploy.sh` (new) — polls `jobs` until no `server-deploy` job is `running`, waits 5 s for the job's notice, then `launchctl kickstart -k` the runner. Restarts after 4 minutes regardless; an answer it cannot read counts as "still running". One line per run in `volumes/logs/runner-restart.log`.
+- `skills/server-deploy/SKILL.md` — step 4 calls the script as the session's last command (was `nohup … "sleep 20 && launchctl kickstart …"`); step 1's stash command names `docs/TROUBLESHOOTING.md` (was `docs/Troubleshooting.md`, a path that does not exist, so the stash step errored on every deploy that had doc drift).
+- `tests/test_restart_runner_script.py` (new) — the script against stub `psql`/`launchctl`/`id`, and the two skill lines.
+**Why**: on 2026-12-03 the second deploy of the day succeeded and was recorded `failed`: the session went on to write a note after scheduling the restart, the 20 s timer killed it (exit 143), a failed-deploy message went to the owner and the escalation re-ran the deploy for nothing.
+**Side effects**: the runner now restarts a few seconds after the deploy job ends rather than 20 s after step 4; a deploy session that hangs after step 4 delays the restart by up to 4 minutes. The first deploy that carries this change still runs the OLD skill text (the session loads its skill before the pull), so the race can occur once more.
+**Gotchas discovered**: a fixed delay that "exists so the job can finish first" is a race with whatever the session decides to do next. Wait on the fact (the job row), not on a guess.
+
 ## 2026-12-02 — The apex hostname forwards only `/api/projects/public`
 
 **Agent task**: Project Desk phase 1, Task 12 (spec §5.11).
