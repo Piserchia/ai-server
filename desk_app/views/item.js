@@ -1,7 +1,7 @@
 // The item drawer: one card in full, over the Project screen.
 
 import { get, post } from "../api.js";
-import { act, clear, el, memo, replace } from "../ui.js";
+import { act, clear, el, memo, money, replace } from "../ui.js";
 import { stepNodes } from "./cards.js";
 
 const KIND_WORDS = {
@@ -14,6 +14,65 @@ const STATUS_WORDS = {
   needs_owner: "Waiting on you", cancelled: "Cancelled", done: "Done",
   dismissed: "Dismissed", approved: "Approved",
 };
+
+const ORDER_WORDS = {
+  queued: "Waiting to start", running: "Being built", evaluating: "Being checked",
+  passed: "Passed", failed: "Failed", cancelled: "Cancelled",
+};
+const ROLE_WORDS = { worker: "Build", evaluator: "Check" };
+const LANE_WORDS = { claude: "Claude", gpt: "GPT", grok: "Grok" };
+
+// One work order: what it is, where it stands, and each session it has had.
+function orderRow(order) {
+  let state = ORDER_WORDS[order.status] || order.status;
+  if (order.round > 1 && (order.status === "running" || order.status === "evaluating")) {
+    state += `, round ${order.round}`;
+  }
+  const notes = [];
+  if (order.held) notes.push(`Not started: ${order.held}.`);
+  if (order.failed_reason) notes.push(`Why it failed: ${order.failed_reason}.`);
+  const cost = money(order.cost_usd_list);
+  const jobs = order.jobs.map((job) => {
+    const jobCost = money(job.cost_usd_list);
+    return el("li", { class: "line" },
+      el("a", { class: "line-main", href: `#/job/${job.id}` },
+        `${ROLE_WORDS[job.role] || job.role}${job.round > 1 ? `, round ${job.round}` : ""}`),
+      el("span", { class: `tag tag-${job.status}` }, job.status),
+      el("span", { class: "fine" },
+        [job.age ? `${job.age} ago` : null, jobCost ? `${jobCost} list-equivalent` : null]
+          .filter(Boolean).join(", ")));
+  });
+  const findings = order.status !== "passed" && order.last_findings.length
+    ? el("div", { class: "field" },
+      el("div", { class: "field-label" }, "What the check found"),
+      el("ul", { class: "criteria" }, order.last_findings.map((f) => el("li", {}, f))))
+    : null;
+  const commits = order.commits.length ? el("p", { class: "fine" },
+    `${order.commits.length === 1 ? "Commit" : "Commits"} `
+    + order.commits.map((c) => c.sha).join(", ")) : null;
+  return el("li", { class: `order order-${order.status}` },
+    el("div", { class: "order-head" },
+      el("span", { class: "order-number" }, `Order ${order.sequence}`),
+      el("span", { class: "order-title" }, order.title),
+      el("span", { class: `tag tag-order-${order.status}` }, state),
+      el("span", { class: "tag tag-lane" }, LANE_WORDS[order.lane] || order.lane)),
+    notes.length ? el("p", { class: "card-note" }, notes.join(" ")) : null,
+    findings,
+    jobs.length ? el("ul", { class: "order-jobs" }, jobs) : null,
+    commits,
+    cost ? el("p", { class: "fine" }, `This order has cost ${cost}, list-equivalent.`) : null);
+}
+
+function ordersPart(data) {
+  if (!Array.isArray(data.orders) || !data.orders.length) return null;
+  const spend = data.spend;
+  return el("section", { class: "drawer-part" },
+    el("h3", { class: "column-title" }, "Work orders"),
+    el("ol", { class: "orders" }, data.orders.map(orderRow)),
+    spend ? el("p", { class: "fine" },
+      `Building this has cost ${money(spend.usd_list)} of a ${money(spend.limit_usd)} `
+      + "limit so far, list-equivalent. Past the limit it stops and asks you.") : null);
+}
 
 function sourceWords(ref) {
   return ref.startsWith("message:") ? "your message in the chat" : ref;
@@ -73,7 +132,10 @@ export function openItem(itemId, ctx) {
         "Asked. The answer will appear in the chat.", "btn-ink"));
     }
     if (card.open && card.kind === "request") {
-      actions.push(action("Cancel this request", { action: "cancel" }, "Cancelled"));
+      const running = (data.orders || []).some((o) =>
+        ["queued", "running", "evaluating"].includes(o.status));
+      actions.push(action(running ? "Cancel this request and its work orders"
+        : "Cancel this request", { action: "cancel" }, "Cancelled"));
     }
     if (!card.open && (card.kind === "request" || card.kind === "owner_action")) {
       actions.push(action("Reopen", { action: "reopen" }, "Reopened", "btn-ink"));
@@ -91,6 +153,7 @@ export function openItem(itemId, ctx) {
         el("p", { class: "owner-words" }, card.body)) : null,
       list("ol", "Plan", card.plan),
       list("ul", "Done when", card.acceptance),
+      ordersPart(data),
       card.why ? el("section", { class: "drawer-part" },
         el("h3", { class: "column-title" }, "Why it matters"),
         el("p", {}, card.why)) : null,

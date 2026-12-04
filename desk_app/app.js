@@ -67,8 +67,11 @@ function showFleet(fleet) {
   replace(fleetBar, claude, gpt, grok,
     el("span", { class: "lamp lamp-budget" },
       `Desk overhead ${money(fleet.overhead.week_usd)} of `
-      + `${money(fleet.overhead.budget_usd)} this week, list-equivalent`));
-  fleetBar.title = "Overhead is the managers' own sessions: an estimate of "
+      + `${money(fleet.overhead.budget_usd)} this week, list-equivalent`),
+    fleet.work && fleet.work.week_usd > 0 ? el("span", { class: "lamp lamp-budget" },
+      `Requested work ${money(fleet.work.week_usd)} this week, list-equivalent`) : null);
+  fleetBar.title = "Overhead is the managers' and evaluators' own sessions; requested "
+    + "work is the workers building what you asked for. Both are estimates of "
     + "subscription use at list prices, never a bill.";
   document.body.classList.toggle("desk-off", !fleet.desk_enabled);
 }

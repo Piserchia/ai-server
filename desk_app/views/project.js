@@ -42,6 +42,7 @@ export function mount(root, params, ctx) {
       chat));
 
   const cardCtx = { refreshNow: ctx.refreshNow, redraw: () => drawNeeds(true) };
+  const boardCtx = { refreshNow: ctx.refreshNow, redraw: () => drawBoard(true) };
   const showItem = (id) => ctx.navigate(`#/p/${desk}/i/${id}`);
 
   // ── header ────────────────────────────────────────────────────────────────
@@ -109,9 +110,9 @@ export function mount(root, params, ctx) {
         : null);
   }
 
-  function drawBoard() {
+  function drawBoard(force) {
     const data = { w: last.working, b: last.blocked, d: last.delivered };
-    if (!changed("board", data)) return;
+    if (!force && (isEditing(board) || !changed("board", data))) return;
     const pm = last.pm ? last.pm.name : "the manager";
     replace(board,
       column("Working", `No requests yet. Type one to ${pm}.`,
@@ -119,7 +120,7 @@ export function mount(root, params, ctx) {
       column("Blocked", "Nothing is blocked.",
         last.blocked.map((c) => workCard(c, showItem))),
       column("Delivered", "Nothing delivered in the last 30 days.",
-        last.delivered.map(deliveryCard)));
+        last.delivered.map((d) => deliveryCard(d, state, boardCtx))));
   }
 
   function drawActivity() {

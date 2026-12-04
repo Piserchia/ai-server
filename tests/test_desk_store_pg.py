@@ -445,6 +445,8 @@ async def test_overhead_counts_pm_and_evaluator_roles_only(pg_ledger):
                created_by="dispatch-mcp", status="completed", cost_usd_list=50.0)        # forged
     since = datetime.now(timezone.utc) - timedelta(days=7)
     assert await store.desk_overhead_usd(since) == pytest.approx(3.25)
+    assert await store.desk_work_usd(since) == pytest.approx(7.0)      # the worker, only
+    assert await store.desk_work_usd(datetime.now(timezone.utc) + timedelta(hours=1)) == 0.0
 
 
 async def test_recent_pm_outcomes_newest_first(pg_ledger):

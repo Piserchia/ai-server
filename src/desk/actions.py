@@ -307,6 +307,47 @@ async def cancel_order(order: Any, *, reason: str, actor: str) -> Any | None:
     return updated
 
 
+async def delivery_feedback(delivery_id: Any, value: Any, note: str | None = None) -> Any:
+    """The owner's thumbs on a delivery. Up closes the request it delivered.
+    Down reopens that request, tells the manager why in the chat (which wakes
+    it), and is counted against the evaluator that passed the work."""
+    _require_enabled()
+    if value not in (1, -1) or isinstance(value, bool):
+        raise ActionRefused("Feedback is either good (1) or not right (-1).")
+    try:
+        key = uuid.UUID(str(delivery_id))
+    except ValueError:
+        raise NotFound("There is no such delivery.") from None
+    delivery = await store.get_delivery(key)
+    if delivery is None:
+        raise NotFound("There is no such delivery.")
+    note = rules.clip(note, 1000)
+    updated = await store.set_delivery_feedback(key, value, note, utcnow())
+    request = await store.get_item(delivery.item_id) if delivery.item_id else None
+    if request is not None and request.kind != "request":
+        request = None
+    await store.log_event(delivery.desk_id, "owner", "owner_feedback",
+                          item_id=delivery.item_id,
+                          data={"delivery_id": str(key), "value": value})
+    if value == 1:
+        if request is not None and request.status == "delivered":
+            await store.update_item(request.id, {"status": "closed"})
+        return updated or delivery
+    if request is not None and request.status in ("delivered", "closed"):
+        await store.update_item(request.id, {"status": "working", "unproductive_wakes": 0,
+                                             "next_wake_at": None})
+        evaluators = [e.get("job") for o in await store.list_orders(item_id=request.id)
+                      for e in (o.job_ids or []) if e.get("role") == "evaluator"]
+        # The evaluator passed work the owner says is not right: a miss. The
+        # lesson it becomes is phase 3; the fact is recorded now.
+        await store.log_event(delivery.desk_id, "owner", "evaluator_miss", item_id=request.id,
+                              data={"delivery_id": str(key), "evaluator_jobs": evaluators})
+    what = rules.clip(" ".join(str(delivery.what or "").split()), 160) or "a delivery"
+    await _owner_says(delivery.desk_id, f"Not right: {what}" + (f" — {note}" if note else ""),
+                      item_id=delivery.item_id)
+    return updated or delivery
+
+
 def deploy_autonomy(desk: DeskSpec) -> str | None:
     """How this desk's project may be deployed, from the project's own
     manifest: `gated-auto` (an order may deploy it), `human-approval` or

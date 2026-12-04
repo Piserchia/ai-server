@@ -41,7 +41,7 @@ def _delivery(**over) -> SimpleNamespace:
     base = dict(id=uuid.uuid4(), desk_id="atlas", item_id=None, what="Chart added",
                 why="asked", why_source="owner message", evidence=None, lanes=None,
                 source="session", live=None, cost_usd_list=None, feedback=None,
-                delivered_at=NOW - timedelta(days=2))
+                feedback_note=None, delivered_at=NOW - timedelta(days=2))
     base.update(over)
     return SimpleNamespace(**base)
 
@@ -80,8 +80,14 @@ def test_fleet_shape():
         "gpt": {"state": "on"},
         "grok": {"state": "off"},
         "overhead": {"week_usd": 12.0, "budget_usd": 40.0},
+        "work": {"week_usd": 0.0},
         "desk_enabled": True,
     }
+    busy = views.build_fleet(paused=False, paused_until=None, queue_depth=0,
+                             providers_enabled=frozenset({"anthropic"}), gpt_paused=False,
+                             overhead_usd=3, budget_usd=40, desk_enabled=True,
+                             work_week_usd=17.456)
+    assert busy["work"] == {"week_usd": 17.46}
     paused = views.build_fleet(paused=True, paused_until=NOW, queue_depth=4,
                                providers_enabled=frozenset({"anthropic"}), gpt_paused=False,
                                overhead_usd=0, budget_usd=40, desk_enabled=False)
@@ -192,3 +198,81 @@ def test_message_and_commit_out():
     commit = SimpleNamespace(sha="a" * 40, repo="atlas", author="A", subject="s",
                              committed_at=NOW, job_id=None)
     assert views.commit_out(commit, NOW)["sha"] == "a" * 10
+
+
+# ── phase 2: orders, approvals, feedback ────────────────────────────────────
+
+
+def _order(**over) -> SimpleNamespace:
+    base = dict(id=uuid.uuid4(), item_id=uuid.uuid4(), desk_id="atlas", kind="pm-worker",
+                lane="claude", title="Add the chart", brief="b", acceptance=["renders"],
+                evaluator="pm-evaluate", eval_focus="code", status="running", round=1,
+                max_rounds=2, job_id=None, eval_job_id=None, job_ids=[], model=None,
+                verdict=None, findings=None, evidence=None, depends_on=None,
+                cost_usd_list=None, created_at=NOW - timedelta(hours=2),
+                updated_at=NOW - timedelta(minutes=14), finished_at=None)
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def test_card_says_when_it_carries_an_approval():
+    request_id = uuid.uuid4()
+    spend = _item(kind="owner_action", source_ref=f"desk:spend:{request_id}")
+    deploy = _item(kind="owner_action", source_ref=f"desk:deploy:{request_id}")
+    plain = _item(kind="owner_action", source_ref="docs/OWNER.md#D3")
+    done = _item(kind="owner_action", source_ref=f"desk:deploy:{request_id}", status="approved")
+    assert views.card(spend, NOW)["approvable"] == "spend"
+    assert views.card(deploy, NOW)["approvable"] == "deploy"
+    assert views.card(plain, NOW)["approvable"] is None
+    assert views.card(done, NOW)["approvable"] is None          # nothing left to approve
+    assert views.card(_item(source_ref=f"desk:deploy:{request_id}"), NOW)["approvable"] is None
+
+
+def test_order_out_shows_the_round_the_verdict_and_the_jobs():
+    worker, evaluator = _job(kind="pm-worker", cost_usd_list=6.0), _job(
+        kind="pm-evaluate", status="running", completed_at=None, cost_usd_list=None)
+    order = _order(status="evaluating", round=2, verdict="fail", findings=["Empty chart"],
+                   evidence={"verdict_round": 1, "tests": [{"command": "pytest -q", "exit": 0,
+                                                            "tail": "412 passed"}],
+                             "held": None},
+                   job_ids=[{"job": str(worker.id), "role": "worker", "round": 2},
+                            {"job": str(evaluator.id), "role": "evaluator", "round": 2}])
+    commit = SimpleNamespace(sha="a" * 40, subject="Add the chart", repo="atlas",
+                             author="worker", committed_at=NOW - timedelta(minutes=30))
+    out = views.order_out(order, {worker.id: worker, evaluator.id: evaluator}, [commit], NOW,
+                          sequence=2)
+    assert (out["sequence"], out["title"], out["status"], out["round"]) == (
+        2, "Add the chart", "evaluating", 2)
+    assert out["verdict"] is None            # round 1's verdict is not round 2's
+    assert out["last_findings"] == ["Empty chart"]
+    assert out["tests"] == [{"command": "pytest -q", "exit": 0, "tail": "412 passed"}]
+    assert [(j["role"], j["round"], j["status"]) for j in out["jobs"]] == [
+        ("worker", 2, "completed"), ("evaluator", 2, "running")]
+    assert out["jobs"][0]["cost_usd_list"] == 6.0 and out["jobs"][0]["id"] == str(worker.id)
+    assert out["commits"] == [{"sha": "aaaaaaaaaa", "subject": "Add the chart",
+                               "age": "30 min"}]
+    assert out["updated_age"] == "14 min" and out["lane"] == "claude"
+    held = views.order_out(_order(status="queued", evidence={"held": "the Claude window is paused"}),
+                           {}, [], NOW, sequence=1)
+    assert held["held"] == "the Claude window is paused" and held["jobs"] == []
+    failed = views.order_out(_order(status="failed", evidence={
+        "failed_reason": "the evaluator failed it in round 2"}), {}, [], NOW, sequence=1)
+    assert failed["failed_reason"] == "the evaluator failed it in round 2"
+
+
+def test_build_item_carries_orders_and_what_the_request_has_cost():
+    request = _item(status="working")
+    order = _order(item_id=request.id)
+    out = views.build_item(item=request, desk=DESKS["atlas"], waiting_on=[], now=NOW,
+                           orders=[views.order_out(order, {}, [], NOW, sequence=1)],
+                           spend={"usd_list": 12.5, "limit_usd": 25.0})
+    assert [o["title"] for o in out["orders"]] == ["Add the chart"]
+    assert out["spend"] == {"usd_list": 12.5, "limit_usd": 25.0}
+    bare = views.build_item(item=request, desk=DESKS["atlas"], waiting_on=[], now=NOW)
+    assert bare["orders"] == [] and bare["spend"] is None
+
+
+def test_delivery_card_carries_the_owners_feedback():
+    out = views.delivery_card(_delivery(feedback=-1, feedback_note="wrong week"), NOW)
+    assert out["feedback"] == -1 and out["feedback_note"] == "wrong week"
+    assert views.delivery_card(_delivery(), NOW)["feedback"] is None

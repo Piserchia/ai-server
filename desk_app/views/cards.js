@@ -48,8 +48,21 @@ function slipDetail(card, state, ctx) {
   const steps = hasSteps ? el("ol", { class: "steps" },
     card.steps.map((step) => el("li", {}, stepNodes(step)))) : null;
 
+  // Two cards carry a decision only you can make with one click: "this request
+  // has cost more than its limit — go on?" and "deploy this?". They get an
+  // Approve button instead of an answer box.
+  const APPROVE = {
+    spend: { label: "Keep building", done: "Work on this request goes on" },
+    deploy: { label: "Approve the deploy", done: "Deploy approved and started" },
+  };
+  const approval = APPROVE[card.approvable] || null;
+
   let answer = null;
-  if (card.question) {
+  if (approval) {
+    answer = el("div", { class: "field" },
+      el("div", { class: "field-label" }, "The question"),
+      el("p", { class: "field-text question" }, card.question));
+  } else if (card.question) {
     const box = el("textarea", { class: "answer-box", rows: "3",
       "aria-label": `Your answer to: ${card.question}`,
       onInput: () => state.drafts.set(card.id, box.value) });
@@ -78,6 +91,25 @@ function slipDetail(card, state, ctx) {
   dismiss.addEventListener("click", () => act(dismiss,
     () => itemAction(ctx, card.id, { action: "dismiss" }), "Dismissed"));
 
+  let approve = null;
+  let stop = null;
+  if (approval) {
+    approve = el("button", { class: "btn btn-ink", type: "button" }, approval.label);
+    approve.addEventListener("click", () => act(approve, async () => {
+      await itemAction(ctx, card.id, { action: "approve" });
+      state.expanded.delete(card.id);
+    }, approval.done));
+    if (card.parent_id) {
+      // Saying no means stopping the request, which also stops its orders.
+      stop = el("button", { class: "btn btn-quiet", type: "button" }, "Stop this request");
+      stop.addEventListener("click", () => act(stop, async () => {
+        await itemAction(ctx, card.parent_id, { action: "cancel" });
+        await itemAction(ctx, card.id, { action: "dismiss" });
+        state.expanded.delete(card.id);
+      }, "Request stopped"));
+    }
+  }
+
   return el("div", { class: "slip-detail" },
     labelled("Why it matters", card.why),
     labelled("What it unblocks", card.unblocks),
@@ -85,8 +117,10 @@ function slipDetail(card, state, ctx) {
       el("div", { class: "field-label" }, "Steps"), steps) : null,
     answer,
     card.source_ref ? el("p", { class: "fine" }, `Source: ${card.source_ref}`) : null,
-    el("div", { class: "row-actions" }, hasSteps || !card.question ? done : null,
-      snooze, dismiss));
+    approval
+      ? el("div", { class: "row-actions" }, approve, stop, snooze)
+      : el("div", { class: "row-actions" }, hasSteps || !card.question ? done : null,
+        snooze, dismiss));
 }
 
 function slip(card, state, ctx, showDesk) {
@@ -106,7 +140,7 @@ function slip(card, state, ctx, showDesk) {
         card.severity === "high" ? el("span", { class: "tag tag-high" }, "High") : null,
         card.effort ? el("span", { class: "slip-effort" }, card.effort) : null),
       el("button", { class: "btn btn-ink slip-open", type: "button", onClick: toggle },
-        open ? "Close" : (isQuestion ? "Answer" : "Open steps"))),
+        open ? "Close" : (card.approvable ? "Decide" : (isQuestion ? "Answer" : "Open steps")))),
     open ? slipDetail(card, state, ctx) : null);
 }
 
@@ -147,7 +181,53 @@ export function workCard(card, onOpen) {
         `${card.kind === "request" ? "You asked" : "In flight"}, checked ${card.as_of_age} ago`)));
 }
 
-export function deliveryCard(delivery) {
+async function sendFeedback(ctx, id, body) {
+  await post(`/api/desk/deliveries/${id}/feedback`, body);
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  ctx.refreshNow();
+}
+
+// What you thought of a delivery. "Good" closes the request it delivered;
+// "Not right" reopens it and tells the manager what you wrote.
+function feedback(delivery, state, ctx) {
+  if (delivery.feedback === 1) {
+    return el("p", { class: "fine feedback-said" }, "You said this is good.");
+  }
+  if (delivery.feedback === -1) {
+    return el("p", { class: "fine feedback-said" },
+      delivery.feedback_note ? `You said this is not right: ${delivery.feedback_note}`
+        : "You said this is not right.");
+  }
+  if (!state || !ctx) return null;
+  const key = `fb:${delivery.id}`;
+  if (state.expanded.has(key)) {
+    const box = el("textarea", { class: "answer-box", rows: "2",
+      "aria-label": "What is not right about it?",
+      onInput: () => state.drafts.set(key, box.value) });
+    box.value = state.drafts.get(key) || "";
+    box.placeholder = "What is not right about it?";
+    const send = el("button", { class: "btn btn-ink btn-small", type: "button" },
+      "Send to the manager");
+    send.addEventListener("click", () => act(send, async () => {
+      await sendFeedback(ctx, delivery.id, { value: -1, note: box.value });
+      state.drafts.delete(key);
+      state.expanded.delete(key);
+    }, "Sent. The request is open again."));
+    const cancel = el("button", { class: "btn btn-quiet btn-small", type: "button",
+      onClick: () => { state.expanded.delete(key); ctx.redraw(); } }, "Cancel");
+    return el("div", { class: "feedback" }, box,
+      el("div", { class: "row-actions" }, send, cancel));
+  }
+  const good = el("button", { class: "btn btn-quiet btn-small", type: "button" }, "Good");
+  good.addEventListener("click", () => act(good,
+    () => sendFeedback(ctx, delivery.id, { value: 1 }), "Thanks. Marked as good."));
+  const bad = el("button", { class: "btn btn-quiet btn-small", type: "button",
+    onClick: () => { state.expanded.add(key); ctx.redraw(); } }, "Not right");
+  return el("div", { class: "feedback row-actions" },
+    el("span", { class: "fine" }, "Is this what you wanted?"), good, bad);
+}
+
+export function deliveryCard(delivery, state, ctx) {
   const evidence = delivery.evidence || {};
   const commits = Array.isArray(evidence.commits) ? evidence.commits : [];
   const checks = Array.isArray(evidence.checks) ? evidence.checks : [];
@@ -165,5 +245,6 @@ export function deliveryCard(delivery) {
       el("p", { class: "fine" },
         `${SOURCE_WORDS[delivery.source] || "Shipped"}, ${delivery.age} ago`,
         url ? [". ", el("a", { href: url, target: "_blank", rel: "noopener noreferrer" },
-          "Open it")] : null)));
+          "Open it")] : null),
+      feedback(delivery, state, ctx)));
 }

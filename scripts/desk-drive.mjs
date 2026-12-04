@@ -123,8 +123,8 @@ async function main() {
 
   // ── Home ────────────────────────────────────────────────────────────────
   await send("Page.navigate", { url: `${BASE}/desk#/` });
-  await waitFor(`document.querySelectorAll(".slips > li").length === 5`, "five slips");
-  check("home headline", await evaluate(text(".tray-title")) === "Five things need you.",
+  await waitFor(`document.querySelectorAll(".slips > li").length === 6`, "six slips");
+  check("home headline", await evaluate(text(".tray-title")) === "Six things need you.",
     await evaluate(text(".tray-title")));
   check("eight project rows",
     await evaluate(`document.querySelectorAll(".desk-row").length`) === 8);
@@ -153,14 +153,14 @@ async function main() {
   check("both slips still open after a poll",
     await evaluate(`document.querySelectorAll(".slip-detail").length`) === 2);
   await clickButton("Send answer");
-  await waitFor(`document.querySelectorAll(".slips > li").length === 4`, "four slips after answering");
-  check("answering removes the card", await evaluate(text(".tray-title")) === "Four things need you.",
+  await waitFor(`document.querySelectorAll(".slips > li").length === 5`, "five slips after answering");
+  check("answering removes the card", await evaluate(text(".tray-title")) === "Five things need you.",
     await evaluate(text(".tray-title")));
   check("a toast confirms it", (await evaluate(text("#toasts"))).includes("Answer sent"));
 
   await clickButton("Snooze 3 days");
-  await waitFor(`document.querySelectorAll(".slips > li").length === 3`, "three slips after snoozing");
-  check("snoozing hides the card", await evaluate(text(".tray-title")) === "Three things need you.");
+  await waitFor(`document.querySelectorAll(".slips > li").length === 4`, "four slips after snoozing");
+  check("snoozing hides the card", await evaluate(text(".tray-title")) === "Four things need you.");
 
   // ── Project ─────────────────────────────────────────────────────────────
   await click(`a.desk-link[href="#/p/atlas"]`);
@@ -226,6 +226,68 @@ async function main() {
   await waitFor(`document.querySelector(".board") && ${text(".project-title")} === "Atlas"`,
     "back on the project");
   check("Back returns to the project", await evaluate(`location.hash`) === "#/p/atlas");
+
+  // ── Phase 2: work orders, feedback, Approve (Pickem) ────────────────────
+  await evaluate(`location.hash = "#/p/pickem"`);
+  await waitFor(`${text(".project-title")} === "Pickem" && document.querySelector("button.card")`,
+    "the Pickem project");
+  check("the fleet strip shows requested work as an estimate",
+    (await evaluate(text("#fleet"))).includes("Requested work $")
+      && (await evaluate(text("#fleet"))).includes("list-equivalent"));
+  await evaluate(`[...document.querySelectorAll("button.card")].find((b) => b.textContent.includes("chart of weekly scores")).click()`);
+  await waitFor(`document.querySelectorAll(".orders > li").length === 3`, "three work orders");
+  const ordersText = await evaluate(text(".orders"));
+  check("each order says where it stands",
+    ordersText.includes("Passed") && ordersText.includes("Being built, round 2")
+      && ordersText.includes("Waiting to start"), ordersText.slice(0, 160));
+  check("a held order says why", ordersText.includes("Not started: this desk has started 8 worker jobs today"));
+  check("the check's findings are shown for the order being fixed",
+    ordersText.includes("The chart is empty for week 9"));
+  check("every session of an order links to its job screen",
+    await evaluate(`document.querySelectorAll('.order-jobs a[href^="#/job/"]').length`) === 5);
+  check("a passed order shows its commit",
+    ordersText.includes("Commit 5e0c1a9b7d"));
+  check("the request's cost is shown against its limit, as an estimate",
+    /Building this has cost \$\d+.* of a \$25 limit so far, list-equivalent/.test(
+      await evaluate(text(".drawer-panel"))));
+  check("cancel says it stops the work orders too",
+    (await evaluate(text(".drawer-panel"))).includes("Cancel this request and its work orders"));
+  await shot("drive-3-orders");
+  await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))`);
+  await waitFor(`!document.querySelector(".drawer-panel")`, "the drawer to close");
+
+  // feedback on a delivery: "Not right" asks what is wrong, then tells the manager
+  await clickButton("Not right");
+  await waitFor(`document.querySelector(".feedback .answer-box")`, "the feedback box");
+  await evaluate(`(() => { const b = document.querySelector(".feedback .answer-box"); b.focus();
+    b.value = "It shows the wrong player first."; b.dispatchEvent(new Event("input", {bubbles: true})); })()`);
+  await sleep(9000);
+  check("a feedback note survives a poll",
+    await evaluate(`document.querySelector(".feedback .answer-box")?.value`) === "It shows the wrong player first.");
+  await clickButton("Send to the manager");
+  await waitFor(`${text(".board")}.includes("You said this is not right")`, "the feedback to show");
+  check("the note is shown back on the delivery",
+    (await evaluate(text(".board"))).includes("You said this is not right: It shows the wrong player first."));
+  await waitFor(`${text(".msgs")}.includes("Not right:")`, "the chat line");
+  check("the manager is told in the chat",
+    (await evaluate(text(".msgs"))).includes("Not right: The standings page shows the tiebreaker"));
+  check("the request is open again on the board",
+    (await evaluate(text(".board"))).includes("Show the tiebreaker on the standings page"));
+
+  // Approve: the deploy question has one button and no answer box
+  await clickButton("Decide");
+  await waitFor(`document.querySelector(".slip-detail")`, "the deploy question");
+  check("an approval card has an Approve button and no answer box",
+    await evaluate(`!document.querySelector(".slip-detail .answer-box")`)
+      && (await evaluate(text(".slip-detail"))).includes("Approve the deploy")
+      && (await evaluate(text(".slip-detail"))).includes("Stop this request"));
+  await clickButton("Approve the deploy");
+  await waitFor(`!document.querySelector(".slip-detail")`, "the card to leave");
+  check("approving removes the card and says so",
+    (await evaluate(text("#toasts"))).includes("Deploy approved"));
+  await waitFor(`${text(".msgs")}.includes("Approved: deploy pickem")`, "the approval in the chat");
+  check("the approval is in the chat for the manager", true);
+  await shot("drive-4-pickem");
 
   // ── an address that does not exist ──────────────────────────────────────
   await evaluate(`location.hash = "#/p/no-such-desk"`);

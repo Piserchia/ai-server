@@ -77,6 +77,7 @@ async def test_home_ok(client, ledger):
     assert body["desks"][0]["pm"]["name"] == "Ledger" and body["desks"][0]["working"] == 1
     assert body["fleet"]["claude"] == {"state": "ok", "paused_until": None, "queue": 0}
     assert body["fleet"]["overhead"] == {"week_usd": 0.0, "budget_usd": 40.0}
+    assert body["fleet"]["work"] == {"week_usd": 0.0}
 
 
 def test_home_requires_auth(ledger, monkeypatch):
@@ -326,3 +327,59 @@ async def test_approve_is_an_owner_route_and_only_for_cards_that_carry_one(
     monkeypatch.setattr(settings, "desk_enabled", False)
     res = client.post(f"/api/desk/items/{plain.id}/actions", json={"action": "approve"})
     assert res.status_code == 409
+
+
+async def test_a_request_card_shows_its_orders_and_what_it_has_cost(client, ledger, monkeypatch):
+    monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    _, request = await _seed(ledger)
+    worker = ledger.add_job(kind="pm-worker", status="completed", cost_usd_list=6.5,
+                            payload={"desk": {"role": "worker", "desk_id": "atlas"}})
+    order = await ledger.create_order("atlas", request.id, dict(
+        kind="pm-worker", title="Add the chart", brief="b" * 90, status="evaluating",
+        job_id=worker.id, job_ids=[{"job": str(worker.id), "role": "worker", "round": 1}]))
+    await ledger.add_commits([{
+        "desk_id": "atlas", "repo": "atlas", "sha": "c" * 40, "author": "w",
+        "subject": "Add the chart", "body": f"x\n\nDesk-Order: {order.id}",
+        "committed_at": datetime.now(timezone.utc), "job_id": None}])
+    body = client.get(f"/api/desk/items/{request.id}").json()
+    (shown,) = body["orders"]
+    assert shown["title"] == "Add the chart" and shown["sequence"] == 1
+    assert shown["jobs"][0]["id"] == str(worker.id) and shown["commits"][0]["sha"] == "c" * 10
+    assert body["spend"] == {"usd_list": 6.5, "limit_usd": 25.0}
+    assert client.get("/api/desk/fleet").json()["work"] == {"week_usd": 6.5}
+    # a card that is not a request has no orders to show
+    card, _ = await _seed_card_only(ledger)
+    other = client.get(f"/api/desk/items/{card.id}").json()
+    assert other["orders"] == [] and other["spend"] is None
+
+
+async def _seed_card_only(ledger):
+    card = await ledger.create_item("atlas", "owner_action", dict(OWNER_ACTION, source_ref="x:1"),
+                                    created_by="pm")
+    return card, None
+
+
+async def test_delivery_feedback_route(client, ledger):
+    await _seed(ledger)
+    request = await ledger.create_item("atlas", "request", {
+        "title": "A chart", "status": "delivered"}, created_by="owner")
+    delivery, _ = await ledger.add_delivery("atlas", {
+        "what": "Chart added", "why": "asked", "why_source": "owner", "source": "request",
+        "item_id": request.id, "delivered_at": datetime.now(timezone.utc)})
+    url = f"/api/desk/deliveries/{delivery.id}/feedback"
+    assert client.post(url, json={"value": 2}).status_code == 400
+    assert client.post(url, data={"value": "1"}).status_code == 415
+    assert client.post(f"/api/desk/deliveries/{uuid.uuid4()}/feedback",
+                       json={"value": 1}).status_code == 404
+    assert client.post("/api/desk/deliveries/not-an-id/feedback",
+                       json={"value": 1}).status_code == 404
+    up = client.post(url, json={"value": 1})
+    assert up.status_code == 200 and up.json()["delivery"]["feedback"] == 1
+    assert request.status == "closed"
+    down = client.post(url, json={"value": -1, "note": "It shows the wrong week"})
+    assert down.status_code == 200 and down.json()["delivery"]["feedback"] == -1
+    assert down.json()["delivery"]["feedback_note"] == "It shows the wrong week"
+    assert request.status == "working"                     # reopened for the manager
+    said = [m.body for m in ledger.messages if m.author == "owner"]
+    assert said[-1] == "Not right: Chart added — It shows the wrong week"
+    assert "evaluator_miss" in ledger.event_names("atlas")

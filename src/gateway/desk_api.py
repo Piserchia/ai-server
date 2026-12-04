@@ -130,6 +130,7 @@ async def _fleet(now: datetime) -> dict[str, Any]:
         overhead_usd=await store.desk_overhead_usd(now - timedelta(days=7)),
         budget_usd=settings.desk_weekly_budget_usd,
         desk_enabled=settings.desk_enabled,
+        work_week_usd=await store.desk_work_usd(now - timedelta(days=7)),
     )
 
 
@@ -195,10 +196,26 @@ async def item(item_id: str) -> dict:
     row = await store.get_item(key)
     if row is None:
         raise NotFound("There is no such card.")
+    now = _now()
     siblings = await store.list_items(desk_id=row.desk_id, open_only=True, limit=300)
+    shown: list[dict[str, Any]] = []
+    spend = None
+    if row.kind == "request":
+        order_rows = await store.list_orders(item_id=row.id)
+        if order_rows:
+            jobs = await store.get_jobs(
+                [e.get("job") for o in order_rows for e in (o.job_ids or []) if e.get("job")])
+            for number, order in enumerate(order_rows, 1):
+                workers = [str(e.get("job")) for e in (order.job_ids or [])
+                           if e.get("role") == "worker"]
+                commits = await store.commits_for_order(row.desk_id, order.id, workers)
+                shown.append(views.order_out(order, jobs, commits[:8], now, sequence=number))
+            spend = {"usd_list": round(await store.worker_spend_usd(row.id), 2),
+                     "limit_usd": float(row.spend_ok_usd or settings.desk_request_pause_usd)}
     return views.build_item(
         item=row, desk=load_desks().get(row.desk_id),
-        waiting_on=[i for i in siblings if i.parent_id == row.id], now=_now())
+        waiting_on=[i for i in siblings if i.parent_id == row.id], now=now,
+        orders=shown, spend=spend)
 
 
 @router.get("/api/desk/deliveries")
@@ -218,6 +235,11 @@ async def deliveries(desk: str | None = None,
 
 class MessageIn(BaseModel):
     body: str = Field(max_length=rules.MAX_BODY * 2)
+
+
+class FeedbackIn(BaseModel):
+    value: int
+    note: str | None = Field(default=None, max_length=2000)
 
 
 class ActionIn(BaseModel):
@@ -249,6 +271,13 @@ async def intake(desk_id: str) -> dict:
 async def item_action(item_id: str, req: ActionIn) -> dict:
     row = await actions.item_action(item_id, req.action, answer=req.answer, days=req.days)
     return {"card": views.card(row, _now())}
+
+
+@router.post("/api/desk/deliveries/{delivery_id}/feedback", dependencies=_WRITE)
+@_guard
+async def delivery_feedback(delivery_id: str, req: FeedbackIn) -> dict:
+    row = await actions.delivery_feedback(delivery_id, req.value, req.note)
+    return {"delivery": views.delivery_card(row, _now())}
 
 
 # ── The app's files ─────────────────────────────────────────────────────────

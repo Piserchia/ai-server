@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 11: work orders, Approve and feedback in the app
+
+**Agent task**: Project Desk phase 2, plan task 11.
+**Files changed**: `src/desk/views.py` (`order_out`, `card.approvable`, `build_item(orders=, spend=)`, `build_fleet(work_week_usd=)`, feedback on `delivery_card`), `src/desk/store.py` (`desk_work_usd`), `src/desk/actions.py` (`delivery_feedback`), `src/gateway/desk_api.py` (the card route carries orders and cost; `POST /api/desk/deliveries/{id}/feedback`; requested work in the fleet), `desk_app/views/cards.js` (Approve and "Stop this request" on the two approval cards; Good / Not right on a delivery), `desk_app/views/item.js` (the work-order timeline and the request's cost against its limit), `desk_app/views/project.js`, `desk_app/app.js`, `desk_app/styles.css`, `scripts/desk-demo-seed.py`, `scripts/desk-drive.mjs`, tests.
+**Why**: the owner sees where a request's work stands without reading a job log, answers the two questions only they can (go on spending, deploy) with one button, and says whether a delivery is what they wanted.
+**Side effects**: the fleet strip shows "Requested work $X this week, list-equivalent" once any worker has run. A thumbs-down reopens the delivered request and wakes the manager with the note. Verified in headless Chrome: 43 checks (`scripts/desk-drive.mjs`), screenshots at 1280 px.
+**Gotchas discovered**: an approval card must not offer Dismiss: dismissing a spend question leaves the request over its limit with no open card, and the next tick raises the same question again. "No" is "Stop this request" (cancels the request, which cancels its orders). An approved deploy shows under The Server's activity, not the project's: it is the owner's own `deploy-director` job and carries no project scope.
+
 ## 2026-12-04 — Phase 2, task 10: deploy orders follow each project's rule; Approve is the owner's
 
 **Agent task**: Project Desk phase 2, plan task 10 (owner decision 2026-12-03: "follow each project's rule").

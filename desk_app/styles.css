@@ -187,6 +187,10 @@ main:focus { outline: none; }
 .tag-running { color: var(--blue); }
 .tag-queued, .tag-cancelled, .tag-deferred, .tag-awaiting_user { color: var(--slate); }
 .tag-needs { background: var(--hi); color: var(--hi-ink); border-color: var(--hi); }
+.tag-order-passed { color: var(--green); }
+.tag-order-failed { color: var(--red); }
+.tag-order-running, .tag-order-evaluating { color: var(--blue); }
+.tag-order-queued, .tag-order-cancelled, .tag-lane, .tag-unknown { color: var(--slate); }
 
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .confirm { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -538,6 +542,32 @@ button.card:hover { border-color: var(--slate); }
   padding-left: 12px;
 }
 .criteria { margin: 0; padding-left: 1.2em; display: grid; gap: 4px; }
+
+/* ── work orders, in the card drawer ───────────────────────────────────── */
+
+.orders { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.order {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--slate);
+  border-radius: 6px;
+  background: var(--surface);
+}
+.order-running, .order-evaluating { border-left-color: var(--blue); }
+.order-passed { border-left-color: var(--green); }
+.order-failed { border-left-color: var(--red); }
+.order-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.order-number { font: 600 var(--step--1)/1.4 var(--font-tight); color: var(--slate); }
+.order-title { flex: 1 1 12em; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.order-jobs { list-style: none; margin: 0; padding: 0; }
+.order-jobs .line:first-child { border-top: 0; }
+
+/* ── "is this what you wanted?" on a delivery ──────────────────────────── */
+
+.feedback { margin-top: 6px; }
+.feedback-said { margin-top: 6px; }
 .steps.plain { gap: 4px; }
 
 /* ── job ───────────────────────────────────────────────────────────────── */

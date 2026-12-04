@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Desk API: orders on a card, delivery feedback, Approve
+
+**Agent task**: Project Desk phase 2, plan tasks 10 and 11.
+**Files changed**: `src/gateway/desk_api.py` — `GET /api/desk/items/{id}` returns a request's work orders (`views.order_out`) and its worker cost against its limit; `POST /api/desk/deliveries/{id}/feedback`; `/api/desk/fleet` and `/home` carry `work.week_usd`; `POST /api/desk/items/{id}/actions` accepts `approve` (routed in `desk.actions.item_action`).
+**Why**: the Desk app's order timeline, feedback buttons and the two owner approvals.
+**Side effects**: none for the routes that existed. Every new write is JSON-only and refused when the Desk is switched off, like the others. No auth-check line changed.
+**Gotchas discovered**: none.
+
 ## 2026-12-02 — Desk POSTs require JSON; the project view reports git-refresh problems
 
 - `src/gateway/desk_api.py` — `require_json` on the three POST routes (415 `Send JSON.`), including the body-less intake route: a cross-site form POST carrying the cached dashboard login could otherwise have started a briefing. `GET /api/desk/projects/{desk}` adds `activity.problems` (the last 24 h of `collector_problem` events). Review findings m1 and I4.

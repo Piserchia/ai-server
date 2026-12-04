@@ -9,10 +9,11 @@ list-equivalent estimate of subscription usage, never a bill.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
-from src.desk import rules
+from src.desk import orders, rules
 from src.desk.config import DeskSpec
 
 SUMMARY_MAX = 200
@@ -55,7 +56,58 @@ def card(item: Any, now: datetime) -> dict[str, Any]:
         "as_of": _iso(item.as_of), "as_of_age": _age(item.as_of, now),
         "created_at": _iso(item.created_at), "age": _age(item.created_at, now),
         "snoozed": rules.is_snoozed(item, now), "snoozed_until": _iso(item.snoozed_until),
+        "approvable": _approvable(item),
     }
+
+
+def _approvable(item: Any) -> str | None:
+    """`spend` or `deploy` when this open card is a question only the owner's
+    Approve answers; None for every other card."""
+    if item.kind != "owner_action" or not rules.is_open(item.status):
+        return None
+    ref = str(item.source_ref or "")
+    if ref.startswith(rules.SPEND_SOURCE_PREFIX):
+        return "spend"
+    if ref.startswith(rules.DEPLOY_SOURCE_PREFIX):
+        return "deploy"
+    return None
+
+
+def order_out(order: Any, jobs: Mapping[Any, Any], commits: Iterable[Any], now: datetime, *,
+              sequence: int) -> dict[str, Any]:
+    """One work order for the card drawer: where it stands, round by round."""
+    evidence = order.evidence or {}
+    rows = []
+    for entry in order.job_ids or []:
+        job = jobs.get(_as_uuid(entry.get("job")))
+        rows.append({
+            "id": str(entry.get("job")), "role": entry.get("role"), "round": entry.get("round"),
+            "status": job.status if job is not None else "unknown",
+            "cost_usd_list": _money(getattr(job, "cost_usd_list", None)),
+            "age": _age(getattr(job, "created_at", None), now),
+        })
+    return {
+        "id": str(order.id), "sequence": sequence, "title": order.title, "kind": order.kind,
+        "lane": order.lane, "status": order.status, "round": order.round,
+        "max_rounds": order.max_rounds,
+        "verdict": orders.current_verdict(order),
+        "last_findings": list(order.findings or []),
+        "held": evidence.get("held"), "failed_reason": evidence.get("failed_reason"),
+        "tests": list(evidence.get("tests") or []),
+        "cost_usd_list": _money(order.cost_usd_list),
+        "updated_age": _age(order.updated_at, now),
+        "depends_on": [str(d) for d in (order.depends_on or [])],
+        "jobs": rows,
+        "commits": [{"sha": c.sha[:10], "subject": c.subject,
+                     "age": _age(c.committed_at, now)} for c in commits],
+    }
+
+
+def _as_uuid(value: Any) -> Any:
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError):
+        return None
 
 
 def delivery_card(delivery: Any, now: datetime) -> dict[str, Any]:
@@ -65,6 +117,7 @@ def delivery_card(delivery: Any, now: datetime) -> dict[str, Any]:
         "why_source": delivery.why_source, "evidence": delivery.evidence,
         "lanes": delivery.lanes, "source": delivery.source, "live": delivery.live,
         "cost_usd_list": _money(delivery.cost_usd_list), "feedback": delivery.feedback,
+        "feedback_note": getattr(delivery, "feedback_note", None),
         "delivered_at": _iso(delivery.delivered_at), "age": _age(delivery.delivered_at, now),
     }
 
@@ -121,9 +174,10 @@ def job_out(job: Any, now: datetime | None = None) -> dict[str, Any]:
 
 def build_fleet(*, paused: bool, paused_until: datetime | None, queue_depth: int,
                 providers_enabled: Iterable[str], gpt_paused: bool, overhead_usd: float,
-                budget_usd: float, desk_enabled: bool) -> dict[str, Any]:
-    """The strip across the top: can work run, and how much of the office's
-    own weekly budget is used."""
+                budget_usd: float, desk_enabled: bool,
+                work_week_usd: float = 0.0) -> dict[str, Any]:
+    """The strip across the top: can work run, how much of the office's own
+    weekly budget is used, and what the work the owner asked for has cost."""
     enabled = set(providers_enabled)
     gpt = "off" if "codex" not in enabled else ("paused" if gpt_paused else "on")
     return {
@@ -134,6 +188,7 @@ def build_fleet(*, paused: bool, paused_until: datetime | None, queue_depth: int
         "grok": {"state": "on" if "grok" in enabled else "off"},
         "overhead": {"week_usd": round(float(overhead_usd), 2),
                      "budget_usd": float(budget_usd)},
+        "work": {"week_usd": round(float(work_week_usd), 2)},
         "desk_enabled": bool(desk_enabled),
     }
 
@@ -217,9 +272,14 @@ def build_project(*, desk: DeskSpec, manager: Any, items: Iterable[Any],
 
 
 def build_item(*, item: Any, desk: DeskSpec | None, waiting_on: Iterable[Any],
-               now: datetime) -> dict[str, Any]:
+               now: datetime, orders: Iterable[dict[str, Any]] = (),
+               spend: dict[str, float] | None = None) -> dict[str, Any]:
+    """`orders` are `order_out` rows, oldest first; `spend` is what the
+    request's workers have cost against its limit, list-equivalent."""
     return {
         "card": card(item, now),
         "desk": {"id": item.desk_id, "label": desk.label if desk else item.desk_id},
         "waiting_on": [card(i, now) for i in waiting_on],
+        "orders": list(orders),
+        "spend": spend,
     }

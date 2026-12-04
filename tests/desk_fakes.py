@@ -364,6 +364,11 @@ class FakeStore:
         return float(sum((j.cost_usd_list or 0) for j in self.jobs
                          if j.created_at >= since and self._role(j) in rules.OVERHEAD_ROLES))
 
+    async def desk_work_usd(self, since) -> float:
+        self._check()
+        return float(sum((j.cost_usd_list or 0) for j in self.jobs
+                         if j.created_at >= since and self._role(j) == "worker"))
+
     async def get_jobs(self, job_ids) -> dict:
         self._check()
         wanted = {_uuid(j) for j in job_ids if j}

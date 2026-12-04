@@ -177,6 +177,103 @@ async def _seed() -> None:
         "evidence": {"commits": ["2f11d26aa0"], "checks": ["pytest 412 passed"],
                      "url": "https://props.example.invalid/"}})
 
+    # ── Pickem: a request being built (phase 2) ─────────────────────────────
+    # Three work orders — one passed, one in its fix round, one waiting — a
+    # deploy only the owner can approve, and a delivery to give feedback on.
+    gus = await store.current_manager("pickem")
+    await store.update_manager(gus.id, last_intake_at=ago(days=1), last_standup_at=ago(hours=3))
+    asked = await store.add_message(
+        "pickem", "owner", "Can the standings page show a chart of weekly scores per player?")
+    chart = await store.create_item("pickem", "request", {
+        "title": "A chart of weekly scores on the standings page",
+        "body": "Can the standings page show a chart of weekly scores per player?",
+        "status": "working", "source": "owner", "source_ref": f"message:{asked.id}",
+        "acceptance": ["The standings page shows one bar per week for each player",
+                       "The page still loads in under a second", "pytest is green"],
+        "plan": ["Add a weekly-scores endpoint", "Draw the chart on the standings page",
+                 "Deploy"]}, created_by="pm:Gus")
+    await store.mark_answered([asked.id], ago(hours=5))
+
+    def job(kind, role, order_id, round_, status, cost, minutes):
+        return Job(kind=kind, description=f"{kind} for order {order_id}", status=status,
+                   created_by="desk", origin_channel="system", origin_ref="desk",
+                   payload={"project_slug": "pickem",
+                            "desk": {"role": role, "desk_id": "pickem", "item_id": str(chart.id),
+                                     "order_id": str(order_id), "round": round_}},
+                   resolved_skill=kind, resolved_provider="anthropic",
+                   resolved_model="claude-opus-5" if role == "evaluator" else "claude-opus-4-8",
+                   cost_usd_list=cost, created_at=ago(minutes=minutes),
+                   started_at=ago(minutes=minutes),
+                   completed_at=None if status == "running" else ago(minutes=minutes - 6),
+                   terminal_reason=None if status == "running" else "ok")
+
+    endpoint = await store.create_order("pickem", chart.id, {
+        "kind": "pm-worker", "lane": "claude", "title": "Weekly-scores endpoint",
+        "brief": "Goal: an endpoint that returns each player's score per week. " * 2,
+        "acceptance": ["GET /api/weekly-scores returns one row per player per week",
+                       "pytest is green"], "evaluator": "pm-evaluate", "eval_focus": "code"})
+    page = await store.create_order("pickem", chart.id, {
+        "kind": "pm-worker", "lane": "claude", "title": "Chart on the standings page",
+        "brief": "Goal: draw the weekly scores as bars on the standings page. " * 2,
+        "acceptance": ["One bar per week for each player", "pytest is green"],
+        "evaluator": "pm-evaluate", "eval_focus": "ux", "depends_on": [str(endpoint.id)]})
+    ship = await store.create_order("pickem", chart.id, {
+        "kind": "pm-worker", "lane": "claude", "title": "Speed check and cleanup",
+        "brief": "Goal: confirm the standings page still loads in under a second. " * 2,
+        "acceptance": ["The page loads in under a second"], "evaluator": "pm-evaluate",
+        "depends_on": [str(page.id)]})
+    rows = [job("pm-worker", "worker", endpoint.id, 1, "completed", 5.20, 190),
+            job("pm-evaluate", "evaluator", endpoint.id, 1, "completed", 1.80, 180),
+            job("pm-worker", "worker", page.id, 1, "completed", 6.10, 120),
+            job("pm-evaluate", "evaluator", page.id, 1, "completed", 2.05, 100),
+            job("pm-worker", "worker", page.id, 2, "running", None, 9)]
+    async with async_session() as s:
+        s.add_all(rows)
+        await s.commit()
+        for row in rows:
+            await s.refresh(row)
+
+    def history(*entries):
+        return [{"job": str(j.id), "role": role, "round": rnd} for j, role, rnd in entries]
+
+    await store.update_order(endpoint.id, {
+        "status": "passed", "verdict": "pass", "cost_usd_list": 7.0, "finished_at": ago(hours=2),
+        "job_id": rows[0].id, "eval_job_id": rows[1].id,
+        "job_ids": history((rows[0], "worker", 1), (rows[1], "evaluator", 1)),
+        "evidence": {"verdict_round": 1, "base_sha": "9f1c2d3",
+                     "tests": [{"command": "pytest -q", "exit": 0, "tail": "188 passed"}]}})
+    await store.update_order(page.id, {
+        "status": "running", "round": 2, "verdict": "fail",
+        "findings": ["The chart is empty for week 9: the page asks for `week=9` but the "
+                     "endpoint counts weeks from 0 (app/web/standings.py:88)."],
+        "job_id": rows[4].id, "eval_job_id": rows[3].id,
+        "job_ids": history((rows[2], "worker", 1), (rows[3], "evaluator", 1),
+                           (rows[4], "worker", 2)),
+        "evidence": {"verdict_round": 1, "base_sha": "a41be07",
+                     "tests": [{"command": "pytest -q", "exit": 0, "tail": "191 passed"}]}})
+    await store.update_order(ship.id, {
+        "evidence": {"held": "this desk has started 8 worker jobs today, which is the daily limit"}})
+    await store.add_commits([{
+        "desk_id": "pickem", "repo": "pickem", "sha": "5e0c1a9b7d" + "0" * 30,
+        "author": "pm-worker", "subject": "Add the weekly-scores endpoint",
+        "body": f"Add the weekly-scores endpoint\n\nDesk-Order: {endpoint.id}",
+        "committed_at": ago(hours=3), "job_id": None}])
+    await store.create_item("pickem", "owner_action", {
+        "title": "Approve deploying pickem for “A chart of weekly scores”",
+        "why": "The work for this request is pushed, but in this demo pickem deploys only "
+               "with your approval.",
+        "unblocks": "that request going live", "question": "Deploy pickem now?",
+        "effort": "1 min", "severity": "normal", "source": "pm",
+        "source_ref": f"desk:deploy:{chart.id}", "parent_id": chart.id}, created_by="pm:Gus")
+    earlier = await store.create_item("pickem", "request", {
+        "title": "Show the tiebreaker on the standings page", "status": "delivered",
+        "body": "Show who wins a tie.", "source": "owner"}, created_by="pm:Gus")
+    await store.add_delivery("pickem", {
+        "item_id": earlier.id, "what": "The standings page shows the tiebreaker next to tied players.",
+        "why": "You asked to see who wins a tie.", "why_source": "your message of 2026-12-01",
+        "source": "request", "delivered_at": ago(hours=20), "dedupe_key": "77aa01c",
+        "evidence": {"commits": ["77aa01c3b2"], "checks": ["pytest 188 passed"]}})
+
     # ── a few jobs so the activity feed and the Job screen have content ─────
     async with async_session() as s:
         s.add_all([

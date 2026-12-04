@@ -564,6 +564,16 @@ async def desk_overhead_usd(since: datetime) -> float:
 
 
 @_ledger
+async def desk_work_usd(since: datetime) -> float:
+    """List-equivalent cost of the WORK the owner asked for since `since`:
+    every worker job of every desk. Shown beside the overhead meter."""
+    async with async_session() as s:
+        jobs = await _desk_jobs(s, since)
+    return float(sum(float(j.cost_usd_list or 0) for j in jobs
+                     if rules.desk_role(j.payload, j.created_by) == "worker"))
+
+
+@_ledger
 async def get_jobs(job_ids: Sequence[Any]) -> dict[uuid.UUID, Job]:
     ids = [_uuid(j) for j in job_ids if j]
     if not ids:
