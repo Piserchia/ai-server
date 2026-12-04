@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — a worker gets 75 minutes, knows it, and a retry knows what stopped the first attempt
+
+**Agent task**: Project Desk — a finding from the second real request on production (the Props stale-player guard, sent 17:16 EST).
+**Files changed**: `src/config.py` (`desk_worker_session_s = 4500`), `src/desk/actions.py` (a worker job's `payload.session_timeout_seconds`; `enqueue_order_job(earlier=)`), `src/desk/orders.py` (`worker_description(minutes=, earlier=)`: the time budget and "An earlier attempt at this round did not finish"), `src/desk/tick.py` (a retried worker is given the step's reason), `skills/pm-worker/SKILL.md` ("Leave time to push"), `.env.example`, tests.
+**Why**: the first worker built the guard, ran the whole Props suite green through the wrapper (4.5 minutes) and was reading its diff for the review when the runner's 30-minute session limit killed it at 17:50:59 — nothing pushed, the clone deleted. The orchestrator's one retry then started from the same brief, blind to what had happened.
+**Side effects**: a worker session may now hold a runner slot for up to 75 minutes. Review-before-push is unchanged on purpose: pushing first would put unreviewed code straight into the served checkout of an in-place project.
+**Gotchas discovered**: `settings.session_timeout_seconds` (1,800 s) applies to EVERY session unless the job's payload carries `session_timeout_seconds` (clamped to [60, 5400] by `runner.session.resolve_session_timeout`). A fresh clone of a Python project costs minutes before any work starts (virtualenv, first full test run).
+
 ## 2026-12-04 — Suggestions: the review's fixes (approve is one guarded step, and says the truth)
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A6 — a fresh reviewer read `d01df74..0e04317`: "NOT YET", two must-fixes in the owner's Approve path.

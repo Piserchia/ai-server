@@ -89,6 +89,15 @@ criteria afterwards. You are not the manager and you are not the judge.
 5. **Review.** Hand your full diff to the `code-review` subagent before you
    push (INV-13). Fix what it finds, once, and re-run step 4. If it still
    does not approve, do not push: say so in your final message.
+
+   **Leave time to push.** Your session has the time your brief gives you
+   ("How this order is checked"), and when it is cut off everything you have
+   not pushed is lost with your clone. So: run only the tests your change
+   touches while you work, and the whole suite once, through the wrapper,
+   when the change is done; then the review; then push, with ten minutes to
+   spare. If time is running short, stop adding: get what works reviewed and
+   pushed, and say plainly in your final message what is left — a smaller
+   reviewed push beats a finished change nobody will ever see.
 6. **Record.** Update the project's CHANGELOG the way that project does it.
 7. **Commit and push.** Check the diff for secrets first
    (`git diff | grep -iE 'api[_-]?key|token|secret|password'`). Every commit

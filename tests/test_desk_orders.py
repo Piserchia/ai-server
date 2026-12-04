@@ -508,3 +508,21 @@ def test_order_note_words():
         "order 1 of 1 waiting to start (the Claude window is paused)"
     assert orders.order_note([_row("cancelled")], NOW) == "all orders were cancelled"
     assert orders.order_note([], NOW) == ""
+
+
+def test_the_worker_is_told_its_time_and_to_push_early():
+    text = orders.worker_description(_full_order(), request_title="t", request_body="b",
+                                     findings=(), test_wrapper=WRAPPER, minutes=75)
+    assert "about 75 minutes" in text and "push" in text.lower()
+    assert "loses everything it has not pushed" in text
+    plain = orders.worker_description(_full_order(), request_title="t", request_body="b",
+                                      findings=(), test_wrapper=WRAPPER)
+    assert "minutes" not in plain.split("## How this order is checked")[1]
+
+
+def test_a_retry_names_what_stopped_the_earlier_attempt():
+    text = orders.worker_description(
+        _full_order(), request_title="t", request_body="b", findings=(), test_wrapper=WRAPPER,
+        earlier="the worker was stopped from outside (timeout)")
+    assert "## An earlier attempt at this round did not finish" in text
+    assert "(timeout)" in text and "Desk-Order: 11111111-2222-3333-4444-555555555555" in text

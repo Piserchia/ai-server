@@ -130,6 +130,11 @@ class Settings(BaseSettings):
     desk_orders_per_request: int = 6
     desk_worker_jobs_per_day: int = 8
     desk_request_pause_usd: float = 25.0
+    # A work order's worker gets a longer session than the 30-minute default
+    # (`session_timeout_seconds`): a real change needs a clone, a virtualenv,
+    # the project's whole suite and an in-session review. The runner clamps a
+    # job's own timeout to 5,400 s.
+    desk_worker_session_s: int = 4500
     # An owner message always wakes its manager, up to this many times per
     # desk per UTC day (spec §5.4); beyond it the message is saved and said so.
     desk_owner_wakes_per_day: int = 30

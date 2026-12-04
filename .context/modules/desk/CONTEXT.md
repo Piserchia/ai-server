@@ -142,6 +142,7 @@ three roles only a worker's clone gets the project's `delivery.env_files`.
 | `DESK_ORDERS_PER_REQUEST` | `6` | Most orders one request may have |
 | `DESK_WORKER_JOBS_PER_DAY` | `8` | Most worker jobs one desk may start per UTC day |
 | `DESK_REQUEST_PAUSE_USD` | `25` | List-equivalent worker spend at which a request pauses and asks the owner whether to continue |
+| `DESK_WORKER_SESSION_S` | `4500` | Wall-clock limit of a work order's worker session (75 minutes; the runner's default for every other job is 1,800 s and it clamps a job's own limit to 5,400). Set on the job as `payload.session_timeout_seconds`; the worker's brief tells it the minutes. Evaluators and deploy directors keep the default |
 | `DESK_OWNER_WAKES_PER_DAY` | `30` | How often the owner's own messages may wake one desk's manager per UTC day; beyond it a message is saved and the chat says so once |
 | `DESK_PUBLIC_URL` | empty | The dashboard's address as the owner opens it (e.g. `https://dashboard.example.com`). When set, an alert ends with a link to the card; when empty it says where to look |
 

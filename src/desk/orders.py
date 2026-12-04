@@ -274,10 +274,13 @@ def _numbered(lines: Sequence[Any]) -> str:
 
 
 def worker_description(order: Any, *, request_title: str, request_body: str,
-                       findings: Sequence[str], test_wrapper: str) -> str:
+                       findings: Sequence[str], test_wrapper: str,
+                       minutes: int | None = None, earlier: str = "") -> str:
     """The whole job description of a worker. A session sees its description
     and nothing else of the job, so this must stand alone. `test_wrapper` is
-    the absolute path of the server's `TEST_WRAPPER`."""
+    the absolute path of the server's `TEST_WRAPPER`; `minutes` the wall-clock
+    time its session has; `earlier` why a previous attempt at this same round
+    did not finish (a retry is otherwise blind to it)."""
     parts = [
         f"Work order: {order.title}",
         f"Desk-Order: {order.id}",
@@ -301,6 +304,13 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
         parts += ["", f"## Round {order.round}: the evaluator's findings",
                   "The previous round did not pass. Fix exactly these; do not start over.",
                   "\n".join(f"- {str(f).strip()}" for f in findings)]
+    if earlier:
+        parts += ["", "## An earlier attempt at this round did not finish",
+                  f"What is on record: {earlier.strip()}. Its clone is gone. Anything it "
+                  f"pushed is on the branch under the trailer `Desk-Order: {order.id}`: run "
+                  "`git log` for it first and continue from there; do not redo what is "
+                  "already pushed. If nothing was pushed, it ran out of time before its "
+                  "first push — leave yourself time for yours."]
     parts += [
         "",
         "## How this order is checked",
@@ -314,6 +324,13 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
         "both output streams itself: add no redirection (`>`, `2>&1`) of your own.",
         "- Push before you finish: your clone is deleted afterwards.",
     ]
+    if minutes:
+        parts.append(
+            f"- You have about {int(minutes)} minutes of wall clock in all, and a session "
+            "that is cut off loses everything it has not pushed. Plan for it: targeted "
+            "tests while you work, the whole suite once, the review, then push, with time "
+            "to spare. If time runs short, stop adding: get what works reviewed and pushed, "
+            "and say what is left.")
     return "\n".join(parts)
 
 

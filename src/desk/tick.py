@@ -602,7 +602,9 @@ async def _start_worker(order: Any, step: orders.Step) -> bool:
     if claimed is None:
         return False
     try:
-        await actions.enqueue_order_job(claimed, role="worker", findings=step.findings)
+        await actions.enqueue_order_job(
+            claimed, role="worker", findings=step.findings,
+            earlier=step.reason if step.action == "retry_worker" else "")
     except actions.WakeFailed:
         await store.update_order(order.id, {"status": previous, "round": previous_round},
                                  expect_status="running")

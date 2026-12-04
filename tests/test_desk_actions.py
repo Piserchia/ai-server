@@ -30,6 +30,7 @@ async def desk(monkeypatch, fake_redis):
     # Pinned: the deploy gate runs with production's .env exported.
     monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
     monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    monkeypatch.setattr(settings, "desk_worker_session_s", 4500)
     monkeypatch.setattr(settings, "desk_orders_enabled", True)
     await fake.hire_manager("atlas", "Ledger", "dry")
     await fake.hire_manager("platform", "Alfred", "butler")
@@ -368,6 +369,7 @@ async def test_worker_job_shape(desk):
     assert job.origin_channel == "system" and job.origin_ref == "desk"
     assert job.payload == {
         "project_slug": "atlas", "isolation": "workspace",
+        "session_timeout_seconds": settings.desk_worker_session_s,
         "desk": {"role": "worker", "desk_id": "atlas", "item_id": str(request.id),
                  "order_id": str(order.id), "round": 1}}
     assert job.description.splitlines()[0] == "Work order: Add the chart"
@@ -851,3 +853,42 @@ async def test_a_resort_at_the_days_wake_limit_says_why(desk, monkeypatch):
     monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 0)
     with pytest.raises(ActionRefused, match="daily limit"):
         await actions.request_resort("atlas")
+
+
+# ── second real request (2026-12-04): a worker ran out of the 30-minute session ─
+
+
+async def test_a_worker_gets_the_desks_longer_session_and_is_told_how_long(desk, monkeypatch):
+    # The runner's default session is 30 minutes. A real change on Props (clone,
+    # virtualenv, a 4-minute suite, the in-session review) was cut off at 30:00
+    # with nothing pushed. A job's payload may ask for longer, up to the cap.
+    monkeypatch.setattr(settings, "desk_worker_session_s", 4500)
+    request = await desk.create_item("atlas", "request", {"title": "A chart", "status": "working"},
+                                     created_by="owner")
+    order = await desk.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Add the chart", brief="Add it.",
+        acceptance=["it renders"], evaluator="pm-evaluate"))
+    worker = await actions.enqueue_order_job(order, role="worker")
+    assert worker.payload["session_timeout_seconds"] == 4500
+    assert "about 75 minutes" in worker.description
+    evaluator = await actions.enqueue_order_job(order, role="evaluator")
+    assert "session_timeout_seconds" not in evaluator.payload      # a check takes minutes
+    deploy = await desk.create_order("atlas", request.id, dict(
+        kind="deploy-director", lane="claude", title="Deploy it", brief="Deploy."))
+    director = await actions.enqueue_order_job(deploy, role="worker")
+    assert "session_timeout_seconds" not in director.payload
+
+
+async def test_a_second_attempt_is_told_what_happened_to_the_first(desk):
+    request = await desk.create_item("atlas", "request", {"title": "A chart", "status": "working"},
+                                     created_by="owner")
+    order = await desk.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Add the chart", brief="Add it.",
+        acceptance=["it renders"], evaluator="pm-evaluate"))
+    first = await actions.enqueue_order_job(order, role="worker")
+    assert "earlier attempt" not in first.description
+    again = await actions.enqueue_order_job(
+        order, role="worker", earlier="the worker was stopped from outside (timeout)")
+    assert "An earlier attempt at this round did not finish" in again.description
+    assert "the worker was stopped from outside (timeout)" in again.description
+    assert "git log" in again.description               # look for what it pushed first

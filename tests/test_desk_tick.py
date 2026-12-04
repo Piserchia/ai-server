@@ -77,6 +77,7 @@ async def world(monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "desk_orders_per_request", 6)
     monkeypatch.setattr(settings, "desk_worker_jobs_per_day", 8)
     monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    monkeypatch.setattr(settings, "desk_worker_session_s", 4500)
     monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
     fake.audit = {}
     fake.cancelled_jobs = []
@@ -1260,6 +1261,24 @@ async def test_a_review_that_never_reports_does_not_hold_the_evaluator_for_long(
         waited += 1
     assert order.status == "evaluating" and 2 <= waited <= 4          # about three minutes
     assert "not reviewed yet" in _job_of(world, order, "evaluator").description
+
+
+async def test_a_worker_that_timed_out_is_retried_once_and_the_retry_is_told(world):
+    # Second real request, 2026-12-04: the first worker hit the session limit
+    # with nothing pushed, and its retry started from the same brief, blind.
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    await clock.tick()
+    first = _job_of(world, order)
+    _end(first, "failed", "timeout", error="Session timed out")
+    await clock.tick()
+    second = _job_of(world, order)
+    assert second.id != first.id and order.status == "running"
+    assert "An earlier attempt at this round did not finish" in second.description
+    assert "(timeout)" in second.description
+    _end(second, "failed", "timeout", error="Session timed out")
+    await clock.tick()
+    assert order.status == "failed" and "twice (timeout)" in order.evidence["failed_reason"]
 
 
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):

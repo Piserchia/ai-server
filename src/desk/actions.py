@@ -214,12 +214,16 @@ def order_job_payload(desk: DeskSpec, order: Any, role: str) -> dict[str, Any]:
         # A deploy director runs from the server root and reads its target
         # from its description; everything else works in the desk's project.
         payload["project_slug"] = desk.primary
+    if role == "worker" and order.kind not in orders.NO_EVALUATOR_KINDS:
+        # Longer than the runner's 30-minute default: see settings.
+        payload["session_timeout_seconds"] = int(settings.desk_worker_session_s)
     if role == "worker" and getattr(order, "model", None):
         payload["model"] = order.model          # a judge stays on its own pin
     return payload
 
 
-async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = ()) -> Job:
+async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = (),
+                            earlier: str = "") -> Job:
     """Create and queue the worker or the evaluator job of `order`, and record
     it on the order (`job_id` / `eval_job_id`, and the `job_ids` history).
 
@@ -242,7 +246,8 @@ async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = 
         kind = order.kind
         description = orders.worker_description(
             order, request_title=title, request_body=body, findings=findings,
-            test_wrapper=str(Path(settings.server_root) / orders.TEST_WRAPPER))
+            test_wrapper=str(Path(settings.server_root) / orders.TEST_WRAPPER),
+            minutes=int(settings.desk_worker_session_s) // 60, earlier=earlier)
     else:
         kind = order.evaluator or orders.DEFAULT_EVALUATOR
         evidence = order.evidence or {}

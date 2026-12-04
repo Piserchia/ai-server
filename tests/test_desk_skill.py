@@ -236,3 +236,11 @@ def test_the_skill_covers_what_the_suggestions_review_found(pm):
         assert phrase in resort.lower() or phrase in resort, phrase
     tools_section = body.split("## Your tools")[1].split("## Ordering work")[0]
     assert "proposal" in tools_section
+
+
+def test_the_worker_leaves_time_to_push_because_a_cut_off_session_loses_its_work():
+    _, body = _load("pm-worker")
+    body = " ".join(body.split())
+    for phrase in ("Leave time to push", "is lost", "the time your brief gives you",
+                   "the whole suite once", "before you push (INV-13)"):
+        assert phrase in body, phrase
