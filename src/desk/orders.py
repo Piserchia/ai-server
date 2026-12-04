@@ -309,8 +309,8 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
                   f"What is on record: {earlier.strip()}. Its clone is gone. Anything it "
                   f"pushed is on the branch under the trailer `Desk-Order: {order.id}`: run "
                   "`git log` for it first and continue from there; do not redo what is "
-                  "already pushed. If nothing was pushed, it ran out of time before its "
-                  "first push — leave yourself time for yours."]
+                  "already pushed. If nothing was pushed, start from the brief, and "
+                  "leave yourself time to push."]
     parts += [
         "",
         "## How this order is checked",
@@ -326,7 +326,8 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
     ]
     if minutes:
         parts.append(
-            f"- You have about {int(minutes)} minutes of wall clock in all, and a session "
+            f"- You have about {int(minutes)} minute{'' if int(minutes) == 1 else 's'} "
+            "of wall clock in all, and a session "
             "that is cut off loses everything it has not pushed. Plan for it: targeted "
             "tests while you work, the whole suite once, the review, then push, with time "
             "to spare. If time runs short, stop adding: get what works reviewed and pushed, "

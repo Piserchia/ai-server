@@ -32,10 +32,12 @@ function approvedWords(card, out) {
   const state = (out && out.manager) || {};
   const name = state.manager || card.manager || "The manager";
   if (state.woken !== false) return `Approved. ${name} is on it.`;
+  if (state.why_not === "none") {
+    return "Approved. This desk has no manager right now; your yes is saved for the next manager.";
+  }
   const why = {
     paused: `${name} is paused`,
     limit: `${name} has reached today's wake limit`,
-    none: "This desk has no manager right now",
   }[state.why_not] || `${name} could not be woken just now`;
   return `Approved. ${why}, and will see it when it next wakes.`;
 }

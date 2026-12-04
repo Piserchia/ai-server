@@ -282,13 +282,12 @@ async def resort(desk_id: str) -> dict:
 @router.post("/api/desk/items/{item_id}/actions", dependencies=_WRITE)
 @_guard
 async def item_action(item_id: str, req: ActionIn) -> dict:
-    row = await actions.item_action(item_id, req.action, answer=req.answer, days=req.days)
-    out: dict = {"card": views.card(row, _now())}
-    if req.action == "approve" and row.kind == "proposal":
-        # The page must not say "is on it" of a manager that is paused or past
-        # its daily wakes: the yes is stored and read at its next wake.
-        out["manager"] = await actions.manager_awake(row.desk_id)
-    return out
+    # `report` carries what the page must be able to say truthfully: for an
+    # approved suggestion, whether its manager was woken (and if not, why).
+    report: dict = {}
+    row = await actions.item_action(item_id, req.action, answer=req.answer, days=req.days,
+                                    report=report)
+    return {"card": views.card(row, _now()), **report}
 
 
 @router.post("/api/desk/deliveries/{delivery_id}/feedback", dependencies=_WRITE)

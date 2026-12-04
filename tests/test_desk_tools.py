@@ -38,6 +38,7 @@ async def ledger(monkeypatch):
     monkeypatch.setattr(tools.settings, "desk_owner_wakes_per_day", 30)
     monkeypatch.setattr(tools.settings, "desk_request_pause_usd", 25.0)
     monkeypatch.setattr(tools.settings, "desk_worker_session_s", 4500)
+    monkeypatch.setattr(tools.settings, "desk_workers_at_once", 4)
     monkeypatch.setattr(tools.settings, "router_providers_enabled", "anthropic")
     monkeypatch.setattr(tools.actions, "store", fake)
     monkeypatch.setattr(tools.actions, "load_desks", lambda: DESKS)
@@ -1389,3 +1390,44 @@ async def test_the_brief_shows_a_yes_that_has_not_become_a_request_yet(ledger):
     await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
                                   "title": "Redeploy Atlas"})
     assert (await tools.desk_brief(ctx, {}))["suggestions"]["approved_waiting"] == []
+
+
+# ── the reviewer's "take next" list ─────────────────────────────────────────
+
+
+async def test_a_suggestion_that_has_a_request_cannot_get_a_second_from_another_line(ledger):
+    ctx = _ctx(ledger)
+    card, line = await _approved(ledger)
+    await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
+                                  "title": "Redeploy Atlas"})
+    twin = await ledger.add_message("atlas", "owner", rules.proposal_line(card), item_id=card.id)
+    before = len(ledger.items)
+    with pytest.raises(ToolRefused, match="already has a request"):
+        await tools.upsert_item(ctx, {"kind": "request", "from_message": str(twin.id),
+                                      "title": "Redeploy Atlas"})
+    assert len(ledger.items) == before
+
+
+async def test_a_managers_write_cannot_land_on_a_suggestion_the_owner_just_answered(
+        ledger, monkeypatch):
+    # The manager read its suggestion open; the owner's Approve landed; the
+    # manager's withdrawal or reword must not overwrite that answer.
+    from copy import copy
+    ctx = _ctx(ledger)
+    made = await tools.upsert_item(ctx, dict(SUGGESTION))
+    card = _proposals(ledger)[0]
+    stale = copy(card)
+    card.status = "approved"
+    real = ledger.get_item
+
+    async def get_item(item_id):
+        found = await real(item_id)
+        return copy(stale) if found is card else found
+
+    monkeypatch.setattr(ledger, "get_item", get_item)
+    with pytest.raises(ToolRefused, match="closed"):
+        await tools.update_item(ctx, {"id": made["id"], "status": "dismissed",
+                                      "evidence": "no longer needed"})
+    with pytest.raises(ToolRefused, match="closed"):
+        await tools.update_item(ctx, {"id": made["id"], "title": "A different thing"})
+    assert card.status == "approved" and card.title == SUGGESTION["title"]

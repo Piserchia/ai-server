@@ -53,6 +53,22 @@ MAX_OPEN_PROPOSALS = 3
 APPROVED_PREFIX = "Approved suggestion: "     # the owner chat line an approval stores
 # The owner asked a manager to go through its open owner actions and sort
 # them: only the owner can do it / a decision / the desk can do it itself.
+# A job's own session limit is clamped by the runner
+# (`runner.session.resolve_session_timeout`); the same bounds here, so what a
+# worker is TOLD it has is what it gets. Pinned equal by a test.
+WORKER_SESSION_MIN_S = 60
+WORKER_SESSION_MAX_S = 5400
+
+
+def worker_session_seconds(raw: Any) -> int:
+    """`DESK_WORKER_SESSION_S` as the runner will apply it. Pure."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        value = WORKER_SESSION_MAX_S
+    return max(WORKER_SESSION_MIN_S, min(value, WORKER_SESSION_MAX_S))
+
+
 RESORT_TRIGGER = "resort"
 RESORT_NOTE = "re-sort your board"
 MAX_LIST_ITEM = 500

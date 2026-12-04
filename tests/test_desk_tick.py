@@ -78,6 +78,7 @@ async def world(monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "desk_worker_jobs_per_day", 8)
     monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
     monkeypatch.setattr(settings, "desk_worker_session_s", 4500)
+    monkeypatch.setattr(settings, "desk_workers_at_once", 4)
     monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
     fake.audit = {}
     fake.cancelled_jobs = []
@@ -1279,6 +1280,74 @@ async def test_a_worker_that_timed_out_is_retried_once_and_the_retry_is_told(wor
     _end(second, "failed", "timeout", error="Session timed out")
     await clock.tick()
     assert order.status == "failed" and "twice (timeout)" in order.evidence["failed_reason"]
+
+
+async def test_a_retried_fix_round_still_carries_the_evaluators_findings(world):
+    # Reviewer: a round-2 worker that was stopped and retried got a brief with
+    # no findings at all.
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    _, evaluator = await _to_evaluating(world, clock, order)
+    _verdict(order, "fail", ["The chart is empty for week 9"])
+    _end(evaluator)
+    await clock.tick()                                   # round 2 starts
+    fix = _job_of(world, order)
+    assert order.round == 2 and "The chart is empty for week 9" in fix.description
+    _end(fix, "failed", "timeout", error="Session timed out")
+    await clock.tick()
+    retry = _job_of(world, order)
+    assert retry.id != fix.id
+    assert "The chart is empty for week 9" in retry.description
+    assert "An earlier attempt at this round did not finish" in retry.description
+
+
+async def test_only_so_many_workers_run_at_once(world, monkeypatch):
+    # Reviewer: a request with four independent orders could hold every runner
+    # slot for 75 minutes, with the managers' replies queued behind them.
+    monkeypatch.setattr(settings, "desk_workers_at_once", 2)
+    clock = await _clock(world)
+    request, first = await _ordered(world, title="First")
+    others = [await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title=f"Order {n}", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate")) for n in (2, 3)]
+    out = await clock.tick()
+    assert out["orders"]["started"] == 2
+    assert [o.status for o in (first, *others)] == ["running", "running", "queued"]
+    assert "2 workers are already running" in others[1].evidence["held"]
+    # a deploy takes a minute or two: it neither waits for a slot nor uses one
+    deploy = await world.create_order("atlas", request.id, dict(
+        kind="deploy-director", lane="claude", title="Deploy it", brief="Deploy."))
+    await clock.tick()
+    assert deploy.status == "running" and others[1].status == "queued"
+    _end(_job_of(world, first))
+    await clock.tick()                                   # first → evaluating; a slot is free
+    assert others[1].status == "running"
+
+
+async def test_a_manager_session_that_ran_out_of_turns_is_said_in_the_chat(world):
+    # Reviewer: the runner records a session that ran out of turns after
+    # writing any text as COMPLETED, so the usual way a long manager session
+    # dies said nothing.
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    world.add_job(status="completed", terminal_reason="max_turns", completed_at=now,
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond",
+                                    "triggers": [{"why": "resort"}]}})
+    await tick.tick_once(now, state)
+    assert world.messages[-1].author == "system"
+    assert world.messages[-1].body.startswith(
+        "Ledger ran out of turns before it finished sorting the cards.")
+    world.add_job(status="completed", terminal_reason="max_turns", completed_at=now,
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "intake"}})
+    await tick.tick_once(now + timedelta(seconds=60), state)
+    assert world.messages[-1].body.startswith(
+        "Ledger ran out of turns before it finished the briefing.")
+    count = len(world.messages)
+    world.add_job(status="completed", terminal_reason="ok", completed_at=now,
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "intake"}})
+    await tick.tick_once(now + timedelta(seconds=120), state)
+    assert len(world.messages) == count
 
 
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):

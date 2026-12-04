@@ -31,6 +31,7 @@ async def desk(monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
     monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
     monkeypatch.setattr(settings, "desk_worker_session_s", 4500)
+    monkeypatch.setattr(settings, "desk_workers_at_once", 4)
     monkeypatch.setattr(settings, "desk_orders_enabled", True)
     await fake.hire_manager("atlas", "Ledger", "dry")
     await fake.hire_manager("platform", "Alfred", "butler")
@@ -833,20 +834,19 @@ async def test_approve_on_a_desk_that_no_longer_exists_changes_nothing(desk):
 
 async def test_approve_reports_whether_the_manager_was_woken(desk):
     card = await _suggestion(desk)
-    await actions.item_action(str(card.id), "approve")
-    assert await actions.manager_awake("atlas") == {"manager": "Ledger", "woken": True,
-                                                   "why_not": None}
+    report: dict = {}
+    await actions.item_action(str(card.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": True, "why_not": None}
     for job in desk.jobs:
         job.status = "completed"
-    manager = await desk.current_manager("atlas")
-    manager.status = "paused"
-    assert await actions.manager_awake("atlas") == {"manager": "Ledger", "woken": False,
-                                                   "why_not": "paused"}
-    manager.status = "active"
-    desk_cap = settings.desk_owner_wakes_per_day
-    for _ in range(desk_cap):
+    cap = settings.desk_owner_wakes_per_day
+    for _ in range(cap):
         await desk.log_event("atlas", "owner", "pm_wake_owner", data={"mode": "respond"})
-    assert (await actions.manager_awake("atlas"))["why_not"] == "limit"
+    capped = await _suggestion(desk, title="Past the limit")
+    report = {}
+    await actions.item_action(str(capped.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": False, "why_not": "limit"}
+    assert capped.status == "approved"                  # the yes is stored all the same
 
 
 async def test_a_resort_at_the_days_wake_limit_says_why(desk, monkeypatch):
@@ -892,3 +892,91 @@ async def test_a_second_attempt_is_told_what_happened_to_the_first(desk):
     assert "An earlier attempt at this round did not finish" in again.description
     assert "the worker was stopped from outside (timeout)" in again.description
     assert "git log" in again.description               # look for what it pushed first
+
+
+# ── the reviewer's "take next" list (second look at the suggestions fixes) ────
+
+
+async def test_a_wake_error_after_the_line_is_stored_leaves_the_approval_standing(
+        desk, monkeypatch):
+    # The put-back was for a line that could NOT be stored. It also fired on a
+    # fault after the line was in the chat: an open card with a stored yes,
+    # and a second press then made a second line and a second request.
+    card = await _suggestion(desk)
+
+    async def broken(*a, **k):
+        raise RuntimeError("the queue went away")
+
+    monkeypatch.setattr(actions, "enqueue_pm", broken)
+    await actions.item_action(str(card.id), "approve")       # the yes stands
+    assert card.status == "approved"
+    assert len([m for m in desk.messages if m.author == "owner"]) == 1
+    with pytest.raises(ActionRefused, match="already approved"):
+        await actions.item_action(str(card.id), "approve")
+    assert len([m for m in desk.messages if m.author == "owner"]) == 1
+
+
+async def test_the_approve_report_is_what_the_wake_did_not_what_happens_to_be_running(desk):
+    # A manager session still running when Approve is pressed has already read
+    # its brief; if the wake itself was refused, "is on it" is not true.
+    manager = await desk.current_manager("atlas")
+    desk.add_job(kind="pm", status="running", payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    manager.status = "paused"
+    card = await _suggestion(desk)
+    report: dict = {}
+    await actions.item_action(str(card.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": False, "why_not": "paused"}
+    # … while a job already WAITING in the queue will read the line: on it.
+    manager.status = "active"
+    desk.add_job(kind="pm", status="queued", payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    other = await _suggestion(desk, title="Another")
+    report = {}
+    await actions.item_action(str(other.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": True, "why_not": None}
+
+
+@pytest.mark.parametrize("setting, seconds, words", [
+    (4500, 4500, "about 75 minutes"), (99999, 5400, "about 90 minutes"),
+    (0, 60, "about 1 minute "), (-5, 60, "about 1 minute "),
+])
+async def test_the_minutes_a_worker_is_told_are_the_minutes_it_gets(
+        desk, monkeypatch, setting, seconds, words):
+    monkeypatch.setattr(settings, "desk_worker_session_s", setting)
+    request = await desk.create_item("atlas", "request", {"title": "A chart", "status": "working"},
+                                     created_by="owner")
+    order = await desk.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Add the chart", brief="Add it.",
+        acceptance=["it renders"], evaluator="pm-evaluate"))
+    job = await actions.enqueue_order_job(order, role="worker")
+    assert job.payload["session_timeout_seconds"] == seconds and words in job.description
+
+
+def test_the_desks_session_limits_are_the_runners():
+    from src.runner import session
+    assert rules.WORKER_SESSION_MAX_S == session.SESSION_TIMEOUT_CAP_SECONDS
+    assert rules.WORKER_SESSION_MIN_S == 60
+
+
+async def test_a_session_already_running_is_not_a_wake(desk, monkeypatch):
+    # It has read its brief. With the day's wakes used up no new job is
+    # queued, so "is on it" would be false.
+    desk.add_job(kind="pm", status="running", payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 0)
+    card = await _suggestion(desk)
+    report: dict = {}
+    await actions.item_action(str(card.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": False, "why_not": "limit"}
+
+
+async def test_a_paused_manager_is_not_on_it_even_with_a_job_waiting(desk):
+    manager = await desk.current_manager("atlas")
+    desk.add_job(kind="pm", status="queued", payload={
+        "desk": {"role": "pm", "desk_id": "atlas", "mode": "standup"}})
+    manager.status = "paused"
+    card = await _suggestion(desk)
+    report: dict = {}
+    await actions.item_action(str(card.id), "approve", report=report)
+    assert report["manager"] == {"manager": "Ledger", "woken": False, "why_not": "paused"}

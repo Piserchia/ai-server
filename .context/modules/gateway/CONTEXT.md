@@ -93,7 +93,7 @@ the single enqueue/cancel/lookup helper.
 - `POST /api/desk/items/{id}/actions` — `{action}` one of `answer|done|snooze|dismiss|nudge|cancel|reopen|approve`. On a suggestion only `approve` and `dismiss` exist (`dismiss` takes an optional `answer`: why not). Besides a suggestion, `approve` exists on the two cards the Desk itself raises (a spend question, a deploy question); it is always the owner's alone. Approving a suggestion also returns `manager: {manager, woken, why_not}` — whether the manager is working on it now, or why not (`paused`, `limit`, `none`, `queue`).
 - `POST /api/desk/deliveries/{id}/feedback` — `{value: 1|-1, note?}`: good closes the delivered request; not right reopens it and tells the manager.
 - `POST /api/desk/projects/{desk}/manager/intake` — the owner starts a first (or repeat) briefing.
-- `POST /api/desk/projects/{desk}/manager/resort` — the owner asks the manager to re-sort its open cards (only you / a decision / a suggestion); 400 while the manager is working or paused.
+- `POST /api/desk/projects/{desk}/manager/resort` — the owner asks the manager to re-sort its open cards (only you / a decision / a suggestion); 400 while the manager is working, paused, or past the day's owner-wake limit (the answer says which).
 - `GET /api/desk/items/{id}`; `POST /api/desk/items/{id}/actions` `{action, answer?, days?}` with `answer|done|snooze|dismiss|nudge|cancel|reopen`.
 - `GET /api/desk/deliveries?desk=&days=`.
 - `GET /desk`, `GET /desk/{path}` — files from `<server_root>/desk_app/` (`.html .js .css .svg .png .ico .woff2` only; no dot-files; nothing that resolves outside the directory); `Cache-Control: no-cache`.

@@ -135,6 +135,9 @@ class Settings(BaseSettings):
     # the project's whole suite and an in-session review. The runner clamps a
     # job's own timeout to 5,400 s.
     desk_worker_session_s: int = 4500
+    # How many work-order workers run at the same time, over all desks. The
+    # runner has `max_concurrent_jobs` slots for EVERYTHING on the server.
+    desk_workers_at_once: int = 2
     # An owner message always wakes its manager, up to this many times per
     # desk per UTC day (spec §5.4); beyond it the message is saved and said so.
     desk_owner_wakes_per_day: int = 30

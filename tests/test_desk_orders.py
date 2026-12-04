@@ -526,3 +526,10 @@ def test_a_retry_names_what_stopped_the_earlier_attempt():
         earlier="the worker was stopped from outside (timeout)")
     assert "## An earlier attempt at this round did not finish" in text
     assert "(timeout)" in text and "Desk-Order: 11111111-2222-3333-4444-555555555555" in text
+
+
+def test_the_note_to_a_retry_does_not_guess_why_nothing_was_pushed():
+    text = orders.worker_description(
+        _full_order(), request_title="t", request_body="b", findings=(), test_wrapper=WRAPPER,
+        earlier="the worker ended without finishing (provider_refused)")
+    assert "ran out of time" not in text and "(provider_refused)" in text

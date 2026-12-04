@@ -65,6 +65,12 @@ _JOB_LOOKBACK = timedelta(days=3)
 
 
 _FAILED_WORDS = {"intake": "briefing", "standup": "daily check", "review": "check of your request"}
+
+
+def _is_resort(job: Any) -> bool:
+    """Was this manager job the owner's "re-sort your board"?"""
+    triggers = ((getattr(job, "payload", None) or {}).get("desk") or {}).get("triggers") or []
+    return any(isinstance(t, dict) and t.get("why") == rules.RESORT_TRIGGER for t in triggers)
 FAILED_STREAK_PAUSE = 3     # consecutive failed manager jobs before the manager is paused
 
 
@@ -121,6 +127,18 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
                 elif mode == "standup":
                     fields["last_standup_at"] = finished
                 manager.failed_streak = 0
+                if job.terminal_reason == "max_turns":
+                    # The runner records a session that ran out of turns after
+                    # writing anything as COMPLETED. For work the owner asked
+                    # for by a button, that must not pass in silence.
+                    what = _FAILED_WORDS.get(mode)
+                    if mode == "respond" and _is_resort(job):
+                        what = "sorting the cards"
+                    if what:
+                        article = "" if what == "sorting the cards" else "the "
+                        announce = (f"{manager.name} ran out of turns before it finished "
+                                    f"{article}{what}. What it had already changed stays "
+                                    f"changed; start it again to go on.")
             else:
                 manager.failed_streak = int(manager.failed_streak or 0) + 1
                 fields = {"failed_streak": manager.failed_streak}
@@ -131,9 +149,7 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
                     error = rules.clip(job.error_message, 200) or "no error was recorded"
                     announce = (f"{manager.name}'s {_FAILED_WORDS[mode]} did not finish: "
                                 f"{error}. The session is in the activity feed below.")
-                elif mode == "respond" and any(
-                        isinstance(t, dict) and t.get("why") == rules.RESORT_TRIGGER
-                        for t in ((job.payload or {}).get("desk") or {}).get("triggers") or []):
+                elif mode == "respond" and _is_resort(job):
                     # A re-sort has no unanswered message for the re-wake to
                     # find: without this line the owner would never learn that
                     # "X is sorting the cards" ended in nothing.
@@ -602,9 +618,14 @@ async def _start_worker(order: Any, step: orders.Step) -> bool:
     if claimed is None:
         return False
     try:
+        retry = step.action == "retry_worker"
+        findings = step.findings
+        if retry and not findings and int(claimed.round or 1) > 1:
+            # A fix round that is tried again still fixes the same findings.
+            findings = tuple(str(f) for f in (claimed.findings or []))
         await actions.enqueue_order_job(
-            claimed, role="worker", findings=step.findings,
-            earlier=step.reason if step.action == "retry_worker" else "")
+            claimed, role="worker", findings=findings,
+            earlier=step.reason if retry else "")
     except actions.WakeFailed:
         await store.update_order(order.id, {"status": previous, "round": previous_round},
                                  expect_status="running")
@@ -699,6 +720,7 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
     day_start = _aware(now).replace(hour=0, minute=0, second=0, microsecond=0)
     cap = int(settings.desk_worker_jobs_per_day)
     started_today: dict[str, int] = {}
+    in_flight: int | None = None        # worker jobs queued or running, over every desk
     by_item: dict[Any, list[Any]] = {}
     for order in open_orders:
         by_item.setdefault(order.item_id, []).append(order)
@@ -743,11 +765,21 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                 if order.desk_id not in started_today:
                     started_today[order.desk_id] = await store.worker_jobs_since(
                         order.desk_id, day_start)
+                if in_flight is None:
+                    in_flight = await store.workers_in_flight()
+                at_once = max(1, int(settings.desk_workers_at_once))
                 hold = None
                 if paused:
                     hold = "the Claude window is paused"
                 elif spend_hold:
                     hold = spend_hold
+                elif (step.action == "start_worker" and in_flight >= at_once
+                      and order.kind not in orders.NO_EVALUATOR_KINDS):
+                    # A retry replaces a job that has just ended; a new start
+                    # waits for a slot, so the runner's few slots are never
+                    # all held by long worker sessions.
+                    hold = (f"{in_flight} worker{'' if in_flight == 1 else 's'} are already "
+                            f"running, which is the most the Desk runs at once")
                 elif started_today[order.desk_id] >= cap:
                     hold = (f"this desk has started {cap} worker job{'' if cap == 1 else 's'} "
                             f"today, which is the daily limit")
@@ -757,6 +789,8 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                 elif await _start_worker(order, step):
                     out["started"] += 1
                     started_today[order.desk_id] += 1
+                    if order.kind not in orders.NO_EVALUATOR_KINDS:
+                        in_flight += 1
             elif step.action in ("start_evaluator", "retry_evaluator"):
                 if step.action == "start_evaluator" and _review_pending(worker_job, now):
                     continue                    # next tick: its push is still being reviewed

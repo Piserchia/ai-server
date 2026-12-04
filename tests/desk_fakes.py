@@ -385,6 +385,13 @@ class FakeStore:
                    and self._role(j) == "worker" and self._desk_of(j) == desk_id
                    and not (j.status == "cancelled" and getattr(j, "started_at", None) is None))
 
+    async def workers_in_flight(self) -> int:
+        self._check()
+        from src.desk import orders
+        return sum(1 for j in self.jobs if j.status in ("queued", "running")
+                   and self._role(j) == "worker"
+                   and orders.normalize_kind(j.kind) not in orders.NO_EVALUATOR_KINDS)
+
     async def dispatched_deploy(self, job_id) -> bool:
         self._check()
         from src.desk import orders

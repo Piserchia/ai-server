@@ -601,6 +601,21 @@ async def worker_jobs_since(desk_id: str, since: datetime) -> int:
 
 
 @_ledger
+async def workers_in_flight() -> int:
+    """Work-order worker jobs queued or running right now, over every desk —
+    the ones that BUILD. A deploy director is a worker-role job too, but it
+    lasts a minute or two and is not counted."""
+    async with async_session() as s:
+        jobs = list((await s.execute(
+            select(Job).where(
+                Job.created_by == rules.DESK_CREATED_BY,
+                Job.status.in_((JobStatus.queued.value, JobStatus.running.value)))
+        )).scalars())
+    return sum(1 for j in jobs if rules.desk_role(j.payload, j.created_by) == "worker"
+               and orders.normalize_kind(j.kind) not in orders.NO_EVALUATOR_KINDS)
+
+
+@_ledger
 async def dispatched_deploy(job_id: Any) -> bool:
     """Did this (deploy director) job dispatch an actual deploy: a child it
     enqueued through the dispatch tool whose kind is a deploy executor

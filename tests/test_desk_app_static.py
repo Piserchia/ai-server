@@ -119,3 +119,10 @@ def test_approve_says_when_the_manager_is_not_awake():
 
 def test_a_project_row_shows_how_many_suggestions_wait():
     assert "desk.suggests" in (APP / "views" / "home.js").read_text()
+
+
+def test_a_desk_with_no_manager_is_not_said_to_wake():
+    source = (APP / "views" / "cards.js").read_text()
+    start = source.index("function approvedWords(")
+    words = source[start:source.index("\n}\n", start)]
+    assert "saved for the next manager" in words

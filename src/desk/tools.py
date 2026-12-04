@@ -449,11 +449,20 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             # or cancelled: the owner's yes was for the work once.
             for earlier in await store.list_items(desk_id=ctx.desk_id, kinds=["request"],
                                                   open_only=False, limit=500):
-                if earlier.parent_id == about.id and not rules.is_open(earlier.status):
+                if earlier.parent_id != about.id:
+                    continue
+                if not rules.is_open(earlier.status):
                     raise ToolRefused(
                         f"that approval already became a request (“{earlier.title}”, now "
                         f"{earlier.status}) and cannot be used twice; if the work should "
                         f"start again, say so to the owner or raise a new suggestion")
+                if earlier.source_ref != f"message:{message.id}":
+                    # The same suggestion, answered by another line (a second
+                    # approval line can only exist after a fault): still one
+                    # request.
+                    raise ToolRefused(
+                        f"that suggestion already has a request (“{earlier.title}”, id "
+                        f"{earlier.id}); update that one instead")
             suggestion_parent = about.id
         fields.update(body=message.body, source="owner", source_ref=f"message:{message.id}")
 
@@ -530,7 +539,13 @@ async def _update_existing(ctx: ToolContext, existing: Any, kind: str,
     if _closing(existing, fields) and kind == "owner_action" and not evidence:
         raise ToolRefused(_EVIDENCE_NEEDED)
     old_title = existing.title
-    updated = await store.update_item(existing.id, fields, touch_as_of=True)
+    if kind == "proposal":
+        updated = await store.update_item(existing.id, fields, touch_as_of=True,
+                                          expect_status="open")
+        if updated is None:
+            raise ToolRefused(_PROPOSAL_CLOSED)
+    else:
+        updated = await store.update_item(existing.id, fields, touch_as_of=True)
     row = updated or existing
     data: dict[str, Any] = {"kind": kind, "created": False, "title": row.title}
     if evidence:
@@ -599,7 +614,15 @@ async def update_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolRefused(_EVIDENCE_NEEDED)
     _check_proposal_change(item, fields, evidence)
 
-    updated = await store.update_item(item.id, fields, touch_as_of=verified)
+    if item.kind == "proposal":
+        # Guarded: the owner's Approve or Dismiss may have landed since this
+        # session read the card, and a manager's write must not overwrite it.
+        updated = await store.update_item(item.id, fields, touch_as_of=verified,
+                                          expect_status="open")
+        if updated is None:
+            raise ToolRefused(_PROPOSAL_CLOSED)
+    else:
+        updated = await store.update_item(item.id, fields, touch_as_of=verified)
     data: dict[str, Any] = {"changed": sorted(fields), "verified": verified}
     if evidence:
         data["evidence"] = evidence

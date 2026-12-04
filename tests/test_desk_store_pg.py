@@ -538,3 +538,18 @@ async def test_a_card_update_can_be_guarded_on_its_status(pg_ledger):
     assert first is not None and first.status == "approved" and second is None
     back = await store.update_item(card.id, {"status": "open"}, expect_status="approved")
     assert back is not None and back.status == "open" and back.closed_at is None
+
+
+async def test_workers_in_flight_counts_queued_and_running_worker_jobs_of_every_desk(pg_ledger):
+    def payload(role, desk="atlas"):
+        return {"desk": {"role": role, "desk_id": desk}}
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="running")
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker", "pickem"), status="queued")
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="completed")
+    await _job(pg_ledger, kind="pm-evaluate", payload=payload("evaluator"), status="running")
+    await _job(pg_ledger, kind="pm", payload=payload("pm"), status="running")
+    await _job(pg_ledger, kind="pm-worker", created_by="dispatch-mcp", payload=payload("worker"),
+               status="running")                      # forged: not a Desk job
+    await _job(pg_ledger, kind="deploy-director", payload=payload("worker"), status="running")
+    await _job(pg_ledger, kind="deploy_director", payload=payload("worker"), status="queued")
+    assert await store.workers_in_flight() == 2       # a deploy director is not a builder

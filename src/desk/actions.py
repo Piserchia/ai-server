@@ -216,7 +216,8 @@ def order_job_payload(desk: DeskSpec, order: Any, role: str) -> dict[str, Any]:
         payload["project_slug"] = desk.primary
     if role == "worker" and order.kind not in orders.NO_EVALUATOR_KINDS:
         # Longer than the runner's 30-minute default: see settings.
-        payload["session_timeout_seconds"] = int(settings.desk_worker_session_s)
+        payload["session_timeout_seconds"] = rules.worker_session_seconds(
+            settings.desk_worker_session_s)
     if role == "worker" and getattr(order, "model", None):
         payload["model"] = order.model          # a judge stays on its own pin
     return payload
@@ -247,7 +248,8 @@ async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = 
         description = orders.worker_description(
             order, request_title=title, request_body=body, findings=findings,
             test_wrapper=str(Path(settings.server_root) / orders.TEST_WRAPPER),
-            minutes=int(settings.desk_worker_session_s) // 60, earlier=earlier)
+            minutes=max(1, rules.worker_session_seconds(
+                settings.desk_worker_session_s) // 60), earlier=earlier)
     else:
         kind = order.evaluator or orders.DEFAULT_EVALUATOR
         evidence = order.evidence or {}
@@ -427,14 +429,17 @@ async def approve_deploy(card_id: Any) -> DeskItem:
     return updated or card
 
 
-async def approve_proposal(item: Any) -> DeskItem:
+async def approve_proposal(item: Any, report: dict | None = None) -> DeskItem:
     """The owner's yes to a suggestion. The card closes as `approved`, and the
     yes is said to the manager as ONE owner chat line about that card
     (`rules.proposal_line`), which wakes it at the front of the queue. The
     manager then records the request and orders the work exactly as it would
-    for a typed request: an approval gives it no power it did not have. If the
-    manager cannot be woken (paused, the day's wake limit) the line is still
-    stored and read at its next wake."""
+    for a typed request: an approval gives it no power it did not have.
+
+    `report`, when given, receives `manager: {manager, woken, why_not}`: what
+    the wake actually did, so the page never says "is on it" of a manager that
+    was not woken (`why_not`: paused, limit, none, queue). The line is stored
+    either way and read at the manager's next wake."""
     _desk(item.desk_id)              # a desk that is gone: say so before anything changes
     # ONE guarded step mints the yes: of two presses that both read the card
     # open (Home and the project page both show it), exactly one gets here.
@@ -443,38 +448,48 @@ async def approve_proposal(item: Any) -> DeskItem:
         current = await store.get_item(item.id)
         raise ActionRefused(
             f"This card is already {current.status if current is not None else 'gone'}.")
+    # The line is built from the card AS APPROVED: a reword that landed between
+    # the page's read and this write is what was approved, and the manager can
+    # only turn a line that matches the card into a request.
+    line = rules.proposal_line(approved)
     try:
-        # The line is built from the card AS APPROVED: a reword that landed
-        # between the page's read and this write is what was approved, and the
-        # manager can only turn a line that matches the card into a request.
-        await _owner_says(approved.desk_id, rules.proposal_line(approved), item_id=approved.id)
+        await store.add_message(approved.desk_id, "owner", line, item_id=approved.id)
     except Exception:
-        # Nothing half-done: an approved card with no line could never reach
-        # the manager, and could not be approved again.
+        # ONLY when the line could not be stored: an approved card with no
+        # line could never reach the manager, and could not be approved again.
         await store.update_item(item.id, {"status": "open"}, expect_status="approved")
         raise
-    await store.log_event(approved.desk_id, "owner", "proposal_approved", item_id=approved.id,
-                          data={"title": approved.title})
+    # From here the yes is on record and nothing below may undo it: an open
+    # card beside a stored yes would let a second press make a second request.
+    state: dict[str, Any] = {"manager": None, "woken": False, "why_not": "queue"}
+    try:
+        state = await _wake_report(approved.desk_id, line)
+        await store.log_event(approved.desk_id, "owner", "proposal_approved",
+                              item_id=approved.id, data={"title": approved.title})
+    except Exception:
+        logger.exception("desk: suggestion %s is approved and its line stored, but the "
+                         "wake or its event failed; the tick re-wakes the manager for "
+                         "an unanswered owner message", str(approved.id)[:8])
+    if report is not None:
+        report["manager"] = state
     return approved
 
 
-async def manager_awake(desk_id: str) -> dict[str, Any]:
-    """After something the owner did that should wake the manager: is it on
-    it? `why_not` is `paused`, `limit` (the day's owner wakes are used up),
-    `none` (no manager) or `queue` (the queue could not be reached) — in each
-    case what the owner said is stored and read at the manager's next wake."""
+async def _wake_report(desk_id: str, body: str) -> dict[str, Any]:
+    """Wake the manager for a stored owner line and say what that did."""
     manager = await store.current_manager(desk_id)
     name = manager.name if manager is not None else None
-    if await store.pm_jobs_in_flight(desk_id):
+    active = manager is not None and manager.status == "active"
+    waiting = any(j.status == JobStatus.queued.value
+                  for j in await store.pm_jobs_in_flight(desk_id))
+    capped = await owner_wakes_today(desk_id) >= int(settings.desk_owner_wakes_per_day)
+    job = await _wake_for_owner(desk_id, body)
+    if job is not None or (active and waiting):
+        # A job already WAITING has not read its brief yet and will see the
+        # line; one already running has, so it does not count.
         return {"manager": name, "woken": True, "why_not": None}
-    if manager is None:
-        why = "none"
-    elif manager.status != "active":
-        why = "paused"
-    elif await owner_wakes_today(desk_id) >= int(settings.desk_owner_wakes_per_day):
-        why = "limit"
-    else:
-        why = "queue"
+    why = "none" if manager is None else "paused" if not active else "limit" if capped \
+        else "queue"
     return {"manager": name, "woken": False, "why_not": why}
 
 
@@ -608,8 +623,11 @@ async def ensure_seed_cards(desks: Mapping[str, DeskSpec]) -> int:
 # ── The owner's side of the chat ────────────────────────────────────────────
 
 
-async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMessage:
-    message = await store.add_message(desk_id, "owner", body, item_id=item_id)
+async def _wake_for_owner(desk_id: str, body: str) -> Job | None:
+    """Wake the manager for something the owner just said (already stored).
+    Returns the job, or None when no new job was queued: the manager is
+    paused, the day's owner wakes are used up (said once a day in the chat),
+    one is already waiting, or the queue could not be reached."""
     cap = int(settings.desk_owner_wakes_per_day)
     if await owner_wakes_today(desk_id) >= cap \
             and not await store.count_events(desk_id, "owner_wake_capped", _day_start()):
@@ -622,12 +640,18 @@ async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMe
             f"message is saved and will be answered at the next check, or tomorrow.")
         await store.log_event(desk_id, "system", "owner_wake_capped", data={"cap": cap})
     try:
-        await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
+        return await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
     except WakeFailed:
         # The message is saved and still unanswered: the tick wakes the
         # manager for it as soon as the queue is reachable again.
-        logger.warning("desk: owner message %s saved but %s not woken (queue unreachable)",
-                       str(message.id)[:8], desk_id)
+        logger.warning("desk: an owner message was saved but %s was not woken "
+                       "(queue unreachable)", desk_id)
+        return None
+
+
+async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMessage:
+    message = await store.add_message(desk_id, "owner", body, item_id=item_id)
+    await _wake_for_owner(desk_id, body)
     return message
 
 
@@ -649,8 +673,10 @@ async def post_owner_message(desk_id: str, body: str) -> DeskMessage:
 
 
 async def item_action(item_id: str, action: str, *, answer: str | None = None,
-                      days: int | None = None) -> DeskItem:
-    """One click on a card. Raises NotFound / ActionRefused with a sentence."""
+                      days: int | None = None, report: dict | None = None) -> DeskItem:
+    """One click on a card. Raises NotFound / ActionRefused with a sentence.
+    `report`, when given, receives extras the page shows (today: for an
+    approved suggestion, whether its manager was woken)."""
     _require_enabled()
     try:
         key = uuid.UUID(str(item_id))
@@ -672,7 +698,7 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
         if not is_open:
             raise ActionRefused(f"This card is already {item.status}.")
         if item.kind == "proposal":
-            return await approve_proposal(item)
+            return await approve_proposal(item, report)
         ref = str(item.source_ref or "")
         if ref.startswith(rules.SPEND_SOURCE_PREFIX):
             return await approve_spend(key)
