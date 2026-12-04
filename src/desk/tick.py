@@ -824,7 +824,8 @@ async def _ready_requests() -> int:
         if item.status != "working":
             continue
         rows = await store.list_orders(item_id=item.id)
-        if rows and orders.ready_to_verify(rows):
+        if rows and orders.ready_to_verify(
+                rows, delivered_at=await store.last_delivery_at(item.id)):
             if await store.update_item(item.id, {"status": "verifying"},
                                        expect_status="working") is not None:
                 moved += 1

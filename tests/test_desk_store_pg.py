@@ -553,3 +553,19 @@ async def test_workers_in_flight_counts_queued_and_running_worker_jobs_of_every_
     await _job(pg_ledger, kind="deploy-director", payload=payload("worker"), status="running")
     await _job(pg_ledger, kind="deploy_director", payload=payload("worker"), status="queued")
     assert await store.workers_in_flight() == 2       # a deploy director is not a builder
+
+
+async def test_last_delivery_at_is_the_newest_delivery_of_one_request(pg_ledger):
+    request = await store.create_item("atlas", "request", {"title": "A chart"}, created_by="owner")
+    other = await store.create_item("atlas", "request", {"title": "Another"}, created_by="owner")
+    assert await store.last_delivery_at(request.id) is None
+    first, _ = await store.add_delivery("atlas", {"item_id": request.id, "what": "First",
+                                                  "why": "asked", "why_source": "owner message", "source": "request",
+        "delivered_at": datetime.now(timezone.utc)})
+    second, _ = await store.add_delivery("atlas", {"item_id": request.id, "what": "Second",
+                                                   "why": "asked", "why_source": "owner message", "source": "request",
+        "delivered_at": datetime.now(timezone.utc)})
+    await store.add_delivery("atlas", {"item_id": other.id, "what": "Other", "why": "asked",
+                                       "why_source": "owner message", "source": "request",
+        "delivered_at": datetime.now(timezone.utc)})
+    assert await store.last_delivery_at(request.id) == max(first.created_at, second.created_at)

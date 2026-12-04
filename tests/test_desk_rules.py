@@ -617,3 +617,18 @@ def test_the_approval_line_drops_characters_nobody_can_see():
     from types import SimpleNamespace as NS
     title = "Redeploy\u200b Atlas\u202e now\u2066"
     assert rules.proposal_line(NS(title=title)) == "Approved suggestion: Redeploy Atlas now"
+
+
+def test_a_failure_the_manager_replanned_around_does_not_ask_for_another_review():
+    # It was dealt with: the same rule the check note and "ready to check" use.
+    from datetime import timedelta
+    from types import SimpleNamespace as NS
+    item = NS(kind="request", status="working", created_at=NOW - timedelta(hours=3),
+              updated_at=NOW - timedelta(hours=1), next_wake_at=None)
+    failed = NS(id=uuid.uuid4(), status="failed", created_at=NOW - timedelta(hours=2),
+                updated_at=NOW - timedelta(hours=1), finished_at=NOW - timedelta(hours=1))
+    replacement = NS(id=uuid.uuid4(), status="running", created_at=NOW - timedelta(minutes=50),
+                     updated_at=NOW - timedelta(minutes=5), finished_at=None)
+    assert rules.review_triggers(item, [failed], now=NOW, last_review_at=None) == ["order_failed"]
+    assert rules.review_triggers(item, [failed, replacement], now=NOW, last_review_at=None) == []
+    assert rules.superseded(failed, [failed, replacement]) is True

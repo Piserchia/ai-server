@@ -449,6 +449,25 @@ def next_wake_after(unproductive_wakes: int, now: datetime) -> datetime:
     return now + timedelta(seconds=BACKOFF_S[step])
 
 
+def superseded(order: Any, orders: Sequence[Any]) -> bool:
+    """Pure. A FAILED order the manager has since re-planned around: another
+    order of the same request, not cancelled, was opened after this one
+    failed. Such a failure has been dealt with; it no longer says anything
+    about where the request stands."""
+    if order.status != "failed":
+        return False
+    ended = getattr(order, "finished_at", None) or getattr(order, "updated_at", None)
+    if ended is None:
+        return False
+    ended = _aware(ended)
+    for other in orders:
+        opened = getattr(other, "created_at", None)
+        if str(other.id) != str(order.id) and other.status != "cancelled" \
+                and opened is not None and _aware(opened) >= ended:
+            return True
+    return False
+
+
 def review_triggers(item: Any, orders: list[Any], *, now: datetime,
                     last_review_at: datetime | None) -> list[str]:
     """Why this request needs its manager to look at it now; empty = it does
@@ -462,8 +481,8 @@ def review_triggers(item: Any, orders: list[Any], *, now: datetime,
     since = _aware(last_review_at) if last_review_at is not None else None
     for order in live:
         finished = getattr(order, "finished_at", None)
-        if order.status == "failed" and (since is None or finished is None
-                                         or _aware(finished) > since):
+        if order.status == "failed" and not superseded(order, live) \
+                and (since is None or finished is None or _aware(finished) > since):
             return ["order_failed"]
     if item.status in ("open", "planned") and not orders:
         age = (_aware(now) - _aware(item.created_at)).total_seconds()

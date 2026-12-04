@@ -491,31 +491,25 @@ def evidence_from_audit(events: Sequence[dict[str, Any]],
 # ── The words on the board ──────────────────────────────────────────────────
 
 
-def superseded(order: Any, orders: Sequence[Any]) -> bool:
-    """Pure. A FAILED order the manager has since re-planned around: another
-    order of the same request, not cancelled, was opened after this one
-    failed. Such a failure has been dealt with; it no longer says anything
-    about where the request stands."""
-    if order.status != "failed":
-        return False
-    ended = getattr(order, "finished_at", None) or getattr(order, "updated_at", None)
-    if ended is None:
-        return False
-    ended = rules._aware(ended)
-    for other in orders:
-        opened = getattr(other, "created_at", None)
-        if str(other.id) != str(order.id) and other.status != "cancelled" \
-                and opened is not None and rules._aware(opened) >= ended:
-            return True
-    return False
+superseded = rules.superseded        # a failed order the manager re-planned around
 
 
-def ready_to_verify(orders: Sequence[Any]) -> bool:
+def ready_to_verify(orders: Sequence[Any], delivered_at: datetime | None = None) -> bool:
     """Pure. Is this request's work done as far as its orders can say:
     nothing open, something passed, and no failure that has not been
-    re-planned around? Then the manager checks the request as a whole."""
+    re-planned around? Then the manager checks the request as a whole.
+
+    `delivered_at` is the request's last delivery, if it has one. Work that
+    passed BEFORE it was already checked and delivered once: a request the
+    owner sent back ("Not right") is waiting for the manager to order a
+    correction, not for another check of the same work."""
     live = [o for o in orders if o.status != "cancelled" and not superseded(o, orders)]
-    return bool(live) and all(o.status == "passed" for o in live)
+    if not live or not all(o.status == "passed" for o in live):
+        return False
+    if delivered_at is None:
+        return True
+    newest = max(rules._aware(getattr(o, "finished_at", None) or o.updated_at) for o in live)
+    return newest > rules._aware(delivered_at)
 
 
 def order_note(orders: Sequence[Any], now: datetime) -> str:

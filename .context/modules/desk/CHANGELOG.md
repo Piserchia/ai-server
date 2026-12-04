@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — a request the owner sent back is not re-checked until a correction passes
+
+**Agent task**: Project Desk — the reviewer's follow-ups to the "ready to check" fix (`f0999c9`, cleared LGTM).
+**Files changed**: `src/desk/orders.py` (`ready_to_verify(orders, delivered_at=)`), `src/desk/rules.py` (`superseded` moved here; `review_triggers` leaves a superseded failure out of `order_failed`), `src/desk/store.py` (`last_delivery_at`), `src/desk/tick.py` (`_ready_requests` passes the last delivery), tests.
+**Why**: the new pass looks at every `working` request each tick, so a request reopened by the owner's "Not right" — its old orders all passed — was moved straight back to `verifying`: a "did I deliver?" wake for work the owner had just rejected.
+**Side effects**: none for a request that was never delivered.
+**Gotchas discovered**: a status of `working` does not say why the request is working; "all its orders passed" must be read against what was already delivered.
+
 ## 2026-12-04 — a request whose re-planned orders all passed is checked, despite the failure they replaced
 
 **Agent task**: Project Desk — a finding from the second real request on production (the Props stale-player guard).

@@ -1401,6 +1401,32 @@ async def test_a_request_left_working_with_everything_passed_is_picked_up(world)
     assert other.status == "working"
 
 
+async def test_a_request_the_owner_sent_back_is_not_flipped_to_being_checked(world):
+    # Reviewer: "Not right" reopens a delivered request as `working`. Its old
+    # orders have all passed, so the new pass over working requests moved it
+    # straight back to `verifying` — a "did I deliver?" wake for work the
+    # owner had just rejected.
+    clock = await _clock(world)
+    request, order = await _ordered(world, title="Add the chart")
+    order.status, order.finished_at = "passed", clock.now - timedelta(minutes=30)
+    await world.add_delivery("atlas", {"item_id": request.id, "what": "The chart is on the page",
+                                       "why": "asked", "source": "request"})
+    request.status = "working"                           # the owner said: not right
+    for _ in range(3):
+        await clock.tick()
+    assert request.status == "working" and _review_jobs(world) == []
+    # the manager orders the correction; when THAT passes, the request is checked
+    fix = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Fix the chart", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate"))
+    fix.created_at = clock.now + timedelta(seconds=1)
+    _, evaluator = await _to_evaluating(world, clock, fix)
+    _verdict(fix, "pass")
+    _end(evaluator)
+    await clock.tick()
+    assert fix.status == "passed" and request.status == "verifying"
+
+
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):
     # Review F4.
     clock = await _clock(world)

@@ -584,3 +584,18 @@ def test_the_check_note_describes_the_replacement_not_the_failure_it_replaced():
     fresh_failure = _at("failed", 90, 95, verdict="fail")
     assert orders.order_note([failed, landed, fresh_failure], now) == (
         "evaluator failed order 3 twice")
+
+
+def test_work_that_was_already_delivered_once_is_not_ready_to_check_again():
+    # Reviewer: after the owner's "Not right" the request is `working` again
+    # with its old orders all passed. That is not work waiting to be checked;
+    # it is work that was rejected, waiting for the manager to order a fix.
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
+    landed = _at("passed", 0, 30)
+    delivered = base + timedelta(minutes=45)
+    assert orders.ready_to_verify([landed]) is True
+    assert orders.ready_to_verify([landed], delivered_at=delivered) is False
+    correction = _at("passed", 60, 90)                  # ordered after the delivery, and passed
+    assert orders.ready_to_verify([landed, correction], delivered_at=delivered) is True
+    assert orders.ready_to_verify([landed, _at("running", 60)], delivered_at=delivered) is False

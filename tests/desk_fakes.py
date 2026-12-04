@@ -274,6 +274,12 @@ class FakeStore:
                 m.wake_attempts += 1
 
     # ── deliveries ──────────────────────────────────────────────────────────
+    async def last_delivery_at(self, item_id):
+        self._check()
+        key = _uuid(item_id)
+        times = [d.created_at for d in self.deliveries if d.item_id == key]
+        return max(times) if times else None
+
     async def add_delivery(self, desk_id, fields):
         self._check()
         key = fields.get("dedupe_key")

@@ -426,6 +426,15 @@ async def add_delivery(desk_id: str, fields: dict) -> tuple[DeskDelivery, bool]:
 
 
 @_ledger
+async def last_delivery_at(item_id: Any) -> datetime | None:
+    """When this request was last recorded as delivered, or None."""
+    async with async_session() as s:
+        return (await s.execute(
+            select(func.max(DeskDelivery.created_at)).where(
+                DeskDelivery.item_id == _uuid(item_id)))).scalar()
+
+
+@_ledger
 async def get_delivery(delivery_id: Any) -> DeskDelivery | None:
     async with async_session() as s:
         return await s.get(DeskDelivery, _uuid(delivery_id))
