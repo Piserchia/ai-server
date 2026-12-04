@@ -143,6 +143,12 @@ _Evidence: job `d70e8605`_
 <!-- Append entries below this marker. Do not delete the marker. -->
 <!-- APPEND_ENTRIES_ABOVE -->
 
+## 2026-12-04 — Read-only connector jobs cannot write plan files despite plan mode instructions
+
+Jobs that run with a read-only MCP connector configuration (e.g. a `_learning_apply` or audit job whose tool permissions exclude Write/Edit) cannot create or update plan files even when the skill's instructions explicitly direct the agent to write a plan. The agent enters plan mode, drafts a plan, and then silently fails the write step — the job may still complete successfully from the runner's perspective because no exception is raised. If a job's skill requires writing files, verify the connector or tool permissions include Write and Edit before dispatching; a read-only connector that attempts a write will produce a `TASK_COMPLETE` with no actual file change.
+
+_Evidence: job `138eb523`_
+
 ## 2026-12-02 — URL-literal tripwire fires on XML namespace constants in source code
 
 The runner's URL-literal safety guard pattern-matches against raw text in tool call payloads. Source files that define XML namespace constants (e.g. `xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"`) contain URL-shaped strings that trip the guard even though those strings are code data, not network destinations. The symptom is a blocked Read or Edit on a file with XML namespace declarations, with no obvious URL being "used." Workaround: use the Edit tool targeting the file directly (the guard checks destination, not payload content) or temporarily suppress the specific pattern if the false positive is confirmed. When adding new URL-literal rules to `guards.py`, anchor them tightly (e.g. require `http(s)://` followed by a hostname that is not `www.w3.org` or other well-known schema namespaces).
@@ -987,3 +993,9 @@ With the claim (11-17) and both quota requeues (11-20) guarded, the one remainin
 Jobs whose `origin_channel` is `system` (which includes every row inserted by the scheduler with `created_by = 'scheduler'`) are excluded from the outbox card-eligibility check by design — there is no Telegram chat or web session to deliver a completion card to. The practical consequence is that all scheduled skill completions (atlas-report, market-check, self-diagnose, etc.) produce no card, no matter how the skill is written or what the job's terminal state is. This is intentional suppression, not a bug, but it has caused confusion when debugging "why didn't I get a card for this job?". Before investigating a missing card, always check `jobs.origin_channel` first — if it is `system`, no card will ever be sent for that job.
 
 _Evidence: job `72fcf440`_
+
+## 2026-12-04 — Idle-queue cooldown is anchored on the original job's completed_at, not wall clock
+
+The `max_alpha_jobs_per_day` / idle-queue cooldown timer is computed relative to the original job's `completed_at` timestamp (stored in the ledger), not the current wall-clock time. This means a session that starts hours after the last job still sees the cooldown as "already elapsed" or "X hours remaining" based on when that prior job finished — not when the current session began. When diagnosing "why is the queue still blocked?", calculate `EXTRACT(EPOCH FROM (now() - completed_at_of_last_job))` against the cooldown threshold, not elapsed time since session start.
+
+_Evidence: job `93a016e9`_

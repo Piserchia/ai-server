@@ -1,5 +1,17 @@
 # Changelog: hosting
 
+## 2026-12-04 — The post-deploy runner restart waits for the deploy job instead of 20 seconds
+
+**Agent task**: owner-approved fix to the protected `skills/server-deploy/SKILL.md` (asked and answered 2026-12-04: "Yes, fix both").
+**Files changed**:
+- `scripts/restart-runner-after-deploy.sh` (new) — polls `jobs` until no `server-deploy` job is `running`, pauses 5 s (the job's row, outbox row and audit line are written by then; the bot sends the notice), looks AGAIN (a job that failed has its retry running by now), then `launchctl kickstart -k` the runner. Restarts after 4 minutes regardless; an answer it cannot read counts as "still running"; each database call is bounded (5 s connect, 5 s statement). One instance at a time (`runner-restart.lock`, taken over after 15 min). `volumes/logs/runner-restart.log` gets a line at start, at the restart, and with `launchctl`'s exit status.
+- `skills/server-deploy/SKILL.md` — step 4 calls the script as the session's last command (was `nohup … "sleep 20 && launchctl kickstart …"`); step 1's stash command names `docs/TROUBLESHOOTING.md` (was `docs/Troubleshooting.md`, a path that does not exist, so the stash step errored on every deploy that had doc drift).
+- `tests/test_restart_runner_script.py` (new) — the script against stub `psql`/`launchctl`/`id`, and the two skill lines.
+**Why**: on 2026-12-03 the second deploy of the day succeeded and was recorded `failed`: the session went on to write a note after scheduling the restart, the 20 s timer killed it (exit 143), a failed-deploy message went to the owner and the escalation re-ran the deploy for nothing.
+**Side effects**: the runner now restarts a few seconds after the deploy job ends rather than 20 s after step 4; a deploy session that hangs after step 4 delays the restart by up to 4 minutes. The first deploy that carries this change still runs the OLD skill text (the session loads its skill before the pull), so the race can occur once more. On that same deploy the pull will first be REFUSED: production has uncommitted runtime notes in `docs/TROUBLESHOOTING.md` and this changelog, both changed here, and the old stash line stashes nothing. The session has to stash those two paths by hand and pull again, as it did on 12-02 and 12-03; if it stops instead, this fix has not landed and the deploy must be re-run.
+**Review (independent, 2026-12-04: LGTM)**: its robustness notes were taken before shipping, each with a test — bounded database calls, the second look after the pause, the start/exit-status log lines, the single-instance lock, the grouped launch line (an ungrouped `cd … && nohup … &` returns at once only in zsh), and tests for the `resolved_skill` arm and the pause. Left as they are, in the protected skill and outside this change: step 1's `git checkout -- <file>` errors on an unmerged path, and `git stash pop` on a clean tree would pop an older stash.
+**Gotchas discovered**: a fixed delay that "exists so the job can finish first" is a race with whatever the session decides to do next. Wait on the fact (the job row), not on a guess.
+
 ## 2026-12-02 — The apex hostname forwards only `/api/projects/public`
 
 **Agent task**: Project Desk phase 1, Task 12 (spec §5.11).

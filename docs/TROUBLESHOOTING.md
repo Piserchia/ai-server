@@ -3747,3 +3747,19 @@ python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; tu=[x
 **Prevention**: `tests/test_mm_skills.py::test_engineer_turn_budget_fits_its_procedure` pins the engineer's cap; the `schedule-monitor` / healthcheck do not see this (a `max_turns` row is `completed`), so review the first query above whenever a kind's cost rises without output.
 
 **The partial variant (same day, two more kinds)**: a cap that sits *inside* the procedure's natural band produces a coin flip, not a 0% rate — `atlas-firm-rollup` 11 capped / 5 ok between 10-26 and 12-01 (`max_turns: 25`; ok runs 24–36 turns), `mm-report` 2 capped / 2 ok (`max_turns: 40`; ok runs 49 turns). A capped row's `num_turns` is exactly `max_turns + 1`, which is the quickest way to recognise one. The two root causes were different and both were procedural, so raising the cap alone would have been a symptom fix: the firm supervisor spent 8–14 turns per run re-discovering `DATABASE_URL` (not exported into the shell) and guessing `firm.checks` columns that do not exist — fixed by a deterministic, read-only `firm.cli status` block (atlas repo) that the skill reads in one call; the reporter wrote its memo and seventeen ledger entries, then died editing the CHANGELOG before its single end-of-run commit — fixed by splitting into a memo commit pushed first and a housekeeping commit after, plus reading spend from `jobs.cost_usd_list` instead of re-pricing audit logs (a third of its turns). Pins: `tests/test_atlas_skills.py`, `tests/test_mm_skills.py::test_report_*`. Audit logs older than ~2 weeks are pruned, so run the diagnostic while the evidence exists.
+
+## Symptom: a server deploy is recorded `failed` with "exit code 143" although the new code is live, and a second `server-deploy` job runs right after it — 2026-12-03
+
+### Cause
+The deploy session restarts the runner it is running in. Until 2026-12-04 the skill scheduled that restart with a fixed `sleep 20`; a session that kept working after scheduling it (on 12-03: writing a note about a wrong file name in its own stash command) was killed by the restart. `_finish_job` recorded exit 143 as `failed`, a failed-job card went to Telegram, and the escalation chain re-ran the deploy, which found nothing left to do.
+
+### How to tell it apart from a real failure
+- `git -C "$SRV" rev-parse HEAD` equals `origin/main`, and the web, bot and runner processes all started AFTER the pull (`ps -o lstart= -p <pid>`).
+- The failed job's audit log ends with the gate green and the restart scheduled; the error is only `Command failed with exit code 143`.
+- The follow-up job (created_by `escalation:<id>`) completes in a couple of minutes without restarting anything.
+
+### Fix
+Nothing to redo: the deploy is in place. Since 2026-12-04 the restart is done by `scripts/restart-runner-after-deploy.sh`, which waits for the deploy job to leave `running`. If it recurs, read `volumes/logs/runner-restart.log`: "max wait reached" means the session was still working four minutes after step 4.
+
+### Prevention
+In `skills/server-deploy/SKILL.md` the restart command is the session's last command; everything else is written before it.
