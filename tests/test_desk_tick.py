@@ -709,8 +709,8 @@ async def test_a_request_over_its_spend_limit_pauses_as_one_owner_action(world, 
     second = await world.create_order("atlas", request.id, dict(
         kind="pm-worker", lane="claude", title="Second", brief=ORDER_BRIEF,
         acceptance=["x"], evaluator="pm-evaluate", depends_on=[str(first.id)]))
-    worker, evaluator = await _to_evaluating(world, clock, first, cost=12.5)
-    out = await clock.tick()
+    _worker, evaluator = await _to_evaluating(world, clock, first, cost=12.5)
+    await clock.tick()
     cards = [i for i in world.items if i.source_ref == f"desk:spend:{request.id}"]
     assert len(cards) == 1 and cards[0].kind == "owner_action" and cards[0].status == "open"
     assert "$12.50" in cards[0].title and "list-equivalent" in cards[0].title
@@ -749,7 +749,7 @@ async def test_approve_spend_is_only_for_a_spend_card(world):
 async def test_the_check_note_says_where_the_orders_stand(world):
     clock = await _clock(world)
     request, first = await _ordered(world, title="First")
-    second = await world.create_order("atlas", request.id, dict(
+    await world.create_order("atlas", request.id, dict(
         kind="pm-worker", lane="claude", title="Second", brief=ORDER_BRIEF,
         acceptance=["x"], evaluator="pm-evaluate", depends_on=[str(first.id)]))
     await clock.tick()
