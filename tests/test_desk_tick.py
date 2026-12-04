@@ -775,6 +775,177 @@ async def test_a_delivered_request_closes_after_seven_days_without_feedback(worl
     assert "request_closed_no_feedback" in world.event_names("atlas")
 
 
+# ── review wakes, backoff, manager health (phase 2) ─────────────────────────
+
+
+def _review_jobs(world, desk_id="atlas"):
+    return [j for j in world.jobs if j.kind == "pm"
+            and (j.payload or {}).get("desk", {}).get("desk_id") == desk_id
+            and (j.payload or {}).get("desk", {}).get("mode") == "review"]
+
+
+async def _verifying(world, desk_id="atlas"):
+    request = await world.create_item(desk_id, "request", {
+        "title": "A chart", "body": "please", "status": "verifying"}, created_by="owner")
+    order = await world.create_order(desk_id, request.id, dict(
+        kind="pm-worker", title="Add the chart", brief=ORDER_BRIEF, status="passed"))
+    return request, order
+
+
+def _finish_pm(job, clock, status="completed"):
+    job.status = status
+    job.completed_at = clock.now
+    job.error_message = None if status == "completed" else "boom"
+
+
+async def test_orders_passed_wakes_a_review_once(world):
+    clock = await _clock(world)
+    request, _ = await _verifying(world)
+    out = await clock.tick()
+    assert out["reviews"] == ["atlas"]
+    (job,) = _review_jobs(world)
+    assert job.status == "queued" and job.description.startswith("desk=atlas mode=review")
+    assert job.payload["desk"]["triggers"] == [{"item_id": str(request.id),
+                                                "why": "orders_passed"}]
+    marks = [e for e in world.events if e.event == "review_wake"]
+    assert [m.item_id for m in marks] == [request.id] and marks[0].job_id == job.id
+    out = await clock.tick()                              # the job is still waiting: no second
+    assert out["reviews"] == [] and len(_review_jobs(world)) == 1
+
+
+async def test_an_unchanged_request_backs_off_then_needs_the_owner_after_three(world):
+    clock = await _clock(world)
+    request, _ = await _verifying(world)
+    waits = []
+    for expected_count in (1, 2, 3):
+        await clock.tick()
+        job = _review_jobs(world)[-1]
+        assert job.status == "queued"
+        _finish_pm(job, clock)                            # the manager changed nothing
+        await clock.tick()
+        assert request.unproductive_wakes == expected_count
+        if expected_count < 3:
+            waits.append((request.next_wake_at - clock.now).total_seconds())
+            before = len(_review_jobs(world))
+            await clock.tick()                            # inside the backoff: nothing
+            assert len(_review_jobs(world)) == before
+            clock.now = request.next_wake_at              # … and when it is over, again
+    assert waits == [1800.0, 7200.0]
+    assert request.status == "needs_owner"
+    assert "three" in request.blocked_reason.lower() or request.blocked_reason
+    count = len(_review_jobs(world))
+    clock.now += timedelta(days=3)
+    await clock.tick()
+    assert len(_review_jobs(world)) == count              # waking has stopped
+    assert "review_gave_up" in world.event_names("atlas")
+
+
+async def test_a_review_that_changed_something_resets_the_backoff(world):
+    clock = await _clock(world)
+    request, _ = await _verifying(world)
+    await clock.tick()
+    job = _review_jobs(world)[-1]
+    _finish_pm(job, clock)
+    await clock.tick()
+    assert request.unproductive_wakes == 1
+    clock.now = request.next_wake_at
+    await clock.tick()
+    job = _review_jobs(world)[-1]
+    await world.update_item(request.id, {"status": "delivered"})   # the manager delivered it
+    _finish_pm(job, clock)
+    await clock.tick()
+    assert request.unproductive_wakes == 0 and request.next_wake_at is None
+
+
+async def test_a_failed_order_wakes_a_review_and_only_once_per_failure(world):
+    clock = await _clock(world)
+    request = await world.create_item("atlas", "request", {
+        "title": "A chart", "body": "please", "status": "working"}, created_by="owner")
+    failed = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", title="Add the chart", brief=ORDER_BRIEF, status="failed",
+        verdict="fail"))
+    # (an hour ago by the wall clock: the fake stamps events with real time,
+    # and this test's clock runs a few minutes ahead of it)
+    failed.finished_at = clock.now - timedelta(hours=1)
+    await clock.tick()
+    (job,) = _review_jobs(world)
+    assert job.payload["desk"]["triggers"] == [{"item_id": str(request.id), "why": "order_failed"}]
+    # the manager re-plans: a new order (that is a change), and the job ends
+    await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", title="Second try", brief=ORDER_BRIEF, acceptance=["x"],
+        evaluator="pm-evaluate"))                         # queued: the tick starts its worker
+    _finish_pm(job, clock)
+    for _ in range(3):
+        await clock.tick()
+    assert len(_review_jobs(world)) == 1 and request.unproductive_wakes == 0
+
+
+async def test_a_request_nobody_ordered_work_for_is_reviewed_after_ten_minutes(world):
+    clock = await _clock(world)
+    request = await world.create_item("atlas", "request", {
+        "title": "A chart", "body": "please", "status": "planned"}, created_by="owner")
+    request.created_at = clock.now - timedelta(minutes=5)
+    await clock.tick()
+    assert _review_jobs(world) == []
+    request.created_at = clock.now - timedelta(minutes=11)
+    await clock.tick()
+    assert _review_jobs(world)[-1].payload["desk"]["triggers"][0]["why"] == "no_orders"
+
+
+@pytest.mark.parametrize("setup, reason", [
+    ("paused", "claude window paused"), ("busy", "queue is busy"),
+    ("capped", "daily wake cap reached"), ("budget", "weekly desk budget used"),
+])
+async def test_review_wakes_respect_pause_queue_cap_and_budget(world, monkeypatch, setup, reason):
+    clock = await _clock(world)
+    await _verifying(world)
+    if setup == "paused":
+        world.paused = True
+    elif setup == "busy":
+        for n in range(8):
+            await world.redis.rpush(QUEUE_JOBS, f"other-{n}")
+    elif setup == "capped":
+        monkeypatch.setattr(settings, "desk_system_wakes_per_day", 0)
+    else:
+        world.add_job(status="completed", cost_usd_list=41.0, completed_at=clock.now)
+    out = await clock.tick()
+    assert out["reviews"] == [] and out["review_held"] == {"atlas": reason}
+    assert _review_jobs(world) == []
+
+
+async def test_an_owner_message_still_wakes_a_desk_whose_request_is_backed_off(world):
+    clock = await _clock(world)
+    request, _ = await _verifying(world)
+    request.next_wake_at = clock.now + timedelta(hours=8)
+    await clock.tick()
+    assert _review_jobs(world) == []
+    await actions.post_owner_message("atlas", "any news on the chart?")
+    assert _pm_jobs(world)[-1].payload["desk"]["mode"] == "respond"
+
+
+async def test_three_failed_manager_jobs_pause_it_and_raise_one_urgent_card(world):
+    clock = await _clock(world)
+    manager = await world.current_manager("atlas")
+    for _ in range(3):
+        job = world.add_job(status="failed", completed_at=clock.now, error_message="boom",
+                            payload={"desk": {"role": "pm", "desk_id": "atlas",
+                                              "mode": "respond"}})
+        clock.now += timedelta(seconds=1)
+        assert job
+    await clock.tick()
+    assert manager.status == "paused" and manager.failed_streak == 3
+    cards = [i for i in world.items if i.source_ref == "desk:pm-health:atlas"]
+    assert len(cards) == 1 and cards[0].severity == "high" and cards[0].kind == "owner_action"
+    assert manager.name in cards[0].title and "three" in cards[0].title.lower()
+    for field in ("why", "unblocks", "effort"):
+        assert getattr(cards[0], field), field
+    await clock.tick()
+    assert len([i for i in world.items if i.source_ref == "desk:pm-health:atlas"]) == 1
+    # the owner's Done on that card puts the manager back to work
+    await actions.item_action(str(cards[0].id), "done")
+    assert manager.status == "active" and manager.failed_streak == 0
+
+
 # ── phase 1's deferred minors 14 and 16, fixed here ─────────────────────────
 
 

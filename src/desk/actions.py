@@ -36,6 +36,7 @@ ITEM_ACTIONS: tuple[str, ...] = (
 
 PM_KIND = "pm"
 CREATED_BY = rules.DESK_CREATED_BY     # "desk" → origin_channel "system": no completion DM
+PM_HEALTH_PREFIX = "desk:pm-health:"     # the card raised when a manager fails three times
 STANDUP_MODEL = "claude-sonnet-4-6"    # spec §5.5: standups run on Sonnet
 _NOTE_MAX = 300
 _SNOOZE_DEFAULT_DAYS = 3
@@ -90,8 +91,12 @@ def pm_job_description(desk: DeskSpec, mode: str, note: str = "") -> str:
     return f"{base} — {note[:_NOTE_MAX]}" if note else base
 
 
-def pm_job_payload(desk: DeskSpec, mode: str, *, model: str | None = None) -> dict[str, Any]:
+def pm_job_payload(desk: DeskSpec, mode: str, *, model: str | None = None,
+                   triggers: Sequence[dict] | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {"desk": {"role": "pm", "desk_id": desk.id, "mode": mode}}
+    if triggers:
+        # Why a review wake happened: [{"item_id", "why"}], read back by desk_brief.
+        payload["desk"]["triggers"] = [dict(t) for t in triggers]
     if desk.primary:
         # The runner clones this project for the session; a desk with no
         # primary (`platform`) gets a clone of the server repo itself.
@@ -102,7 +107,8 @@ def pm_job_payload(desk: DeskSpec, mode: str, *, model: str | None = None) -> di
 
 
 async def enqueue_pm(desk_id: str, mode: str, *, source: str, note: str = "",
-                     front: bool = False) -> Job | None:
+                     front: bool = False,
+                     triggers: Sequence[dict] | None = None) -> Job | None:
     """Wake the desk's PM: one queued `pm` job. Returns None, enqueuing
     nothing, when the Desk is off, the desk has no active manager, or a pm
     job for the desk is already waiting in the queue.
@@ -122,11 +128,17 @@ async def enqueue_pm(desk_id: str, mode: str, *, source: str, note: str = "",
         return None
     if any(j.status == JobStatus.queued.value for j in await store.pm_jobs_in_flight(desk_id)):
         return None
+    if source == "owner" and await owner_wakes_today(desk_id) >= int(
+            settings.desk_owner_wakes_per_day):
+        return None                     # saved, not woken: `_owner_says` tells the owner
+    if triggers and not note:
+        count = len(triggers)
+        note = f"{count} request{'' if count == 1 else 's'} to check"
     model = manager.model or (STANDUP_MODEL if mode == "standup" else None)
     job = Job(
         kind=PM_KIND,
         description=pm_job_description(desk, mode, note),
-        payload=pm_job_payload(desk, mode, model=model),
+        payload=pm_job_payload(desk, mode, model=model, triggers=triggers),
         status=JobStatus.queued.value,
         created_by=CREATED_BY,
         origin_channel="system",
@@ -157,6 +169,14 @@ async def enqueue_pm(desk_id: str, mode: str, *, source: str, note: str = "",
     logger.info("desk: woke %s (%s) mode=%s source=%s job=%s",
                 manager.name, desk_id, mode, source, str(job.id)[:8])
     return job
+
+
+def _day_start() -> Any:
+    return utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def owner_wakes_today(desk_id: str) -> int:
+    return await store.count_events(desk_id, "pm_wake_owner", _day_start())
 
 
 async def _cancel_unqueued(job: Job, reason: str) -> None:
@@ -370,6 +390,17 @@ async def ensure_seed_cards(desks: Mapping[str, DeskSpec]) -> int:
 
 async def _owner_says(desk_id: str, body: str, *, item_id: Any = None) -> DeskMessage:
     message = await store.add_message(desk_id, "owner", body, item_id=item_id)
+    cap = int(settings.desk_owner_wakes_per_day)
+    if await owner_wakes_today(desk_id) >= cap \
+            and not await store.count_events(desk_id, "owner_wake_capped", _day_start()):
+        # Said once a day, in the chat where the message was typed.
+        manager = await store.current_manager(desk_id)
+        name = manager.name if manager is not None else "The manager"
+        await store.add_message(
+            desk_id, "system",
+            f"{name} has been woken {cap} times today, which is the daily limit. Your "
+            f"message is saved and will be answered at the next check, or tomorrow.")
+        await store.log_event(desk_id, "system", "owner_wake_capped", data={"cap": cap})
     try:
         await enqueue_pm(desk_id, "respond", source="owner", note=body, front=True)
     except WakeFailed:
@@ -441,6 +472,13 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
 
     updated = await store.update_item(key, fields) if fields else item
     await store.log_event(item.desk_id, "owner", f"owner_{action}", item_id=key)
+    if action == "done" and str(item.source_ref or "").startswith(PM_HEALTH_PREFIX):
+        # The owner has looked at a manager that failed three times: back to work.
+        manager = await store.current_manager(item.desk_id)
+        if manager is not None and manager.status == "paused":
+            await store.update_manager(manager.id, status="active", failed_streak=0)
+            await store.log_event(item.desk_id, "owner", "manager_resumed",
+                                  data={"name": manager.name})
     if action == "cancel" and item.kind == "request":
         # Its work orders stop with it, and so do their live jobs.
         for order in await store.list_orders(item_id=key, open_only=True):

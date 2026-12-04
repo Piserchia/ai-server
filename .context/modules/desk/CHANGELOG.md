@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, tasks 8 and 9: review wakes, backoff, manager health; the manager orders and reviews
+
+**Agent task**: Project Desk phase 2, plan tasks 8 and 9 (one commit: the `review` mode in `rules.PM_MODES` and the skill section that implements it must land together).
+**Files changed**: `src/desk/rules.py` (`PM_MODES` gains `review`; `BACKOFF_S`, `MAX_UNPRODUCTIVE`, `next_wake_after`, `review_triggers`, `review_fingerprint`), `src/desk/tick.py` (`_wake_reviews`, `_score_reviews`, `_manager_health`, `_system_guards`), `src/desk/actions.py` (`enqueue_pm(triggers=)`, the owner-wake cap, Done on a manager-health card resumes the manager), `src/config.py` and `.env.example` (`DESK_OWNER_WAKES_PER_DAY`), `skills/pm/SKILL.md` (*Ordering work*, `## Mode: review`, the three order tools, what to say when orders are switched off), the charter and registry rows, tests.
+**Why**: "did I deliver the last request? If not, why not?" — the tick asks every minute for free, and wakes the manager only when the answer changed or went stale; a manager that keeps changing nothing hands the request to the owner instead of looping.
+**Side effects**: with `DESK_ORDERS_ENABLED=1`, a request recorded in phase 1 as `planned` (nothing ordered) triggers one review wake ten minutes after this deploys. A manager whose last three jobs failed is paused on the first tick after deploy. `_FAILED_WORDS` has a line for a failed review.
+**Gotchas discovered**: a `running` order with no job is failed by the orchestrator on the next tick ("its worker job cannot be found") — a test that parks an order in `running` by hand creates a real failure and a real review wake. The fake store stamps events with wall-clock time while tick tests run a few minutes ahead of it: compare `finished_at` against event times with that in mind.
+
 ## 2026-12-04 — Phase 2, task 7: the tick advances work orders
 
 **Agent task**: Project Desk phase 2, plan task 7 (and phase 1's deferred minors 14 and 16, which sit in the same file).

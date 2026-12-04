@@ -159,6 +159,7 @@ def test_settings_defaults():
     assert fields["desk_orders_per_request"].default == 6
     assert fields["desk_worker_jobs_per_day"].default == 8
     assert fields["desk_request_pause_usd"].default == 25.0
+    assert fields["desk_owner_wakes_per_day"].default == 30
 
 
 def test_the_production_checkout_is_never_fetched_by_the_collector():

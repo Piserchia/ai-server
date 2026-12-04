@@ -427,3 +427,34 @@ async def test_a_failed_queue_push_leaves_no_queued_order_job(desk, monkeypatch)
     stored = await desk.get_order(order.id)
     assert stored.job_id is None and not stored.job_ids       # nothing recorded for a job that never ran
     assert "order_job_enqueued" not in desk.event_names("atlas")
+
+
+# ── the owner-wake cap and review wakes (phase 2) ───────────────────────────
+
+
+async def test_a_review_wake_carries_its_triggers(desk):
+    job = await actions.enqueue_pm("atlas", "review", source="system",
+                                   triggers=[{"item_id": "i1", "why": "orders_passed"}])
+    assert job.description == "desk=atlas mode=review — 1 request to check"
+    assert job.payload["desk"] == {"role": "pm", "desk_id": "atlas", "mode": "review",
+                                   "triggers": [{"item_id": "i1", "why": "orders_passed"}]}
+    plain = await actions.enqueue_pm("platform", "respond", source="owner")
+    assert "triggers" not in plain.payload["desk"]
+
+
+async def test_owner_wakes_are_capped_per_day_and_the_message_is_kept(desk, monkeypatch):
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 2)
+    for n in range(2):
+        await actions.post_owner_message("atlas", f"message {n}")
+        desk.jobs[-1].status = "completed"               # so the next wake is not "one is queued"
+    assert desk.event_names("atlas").count("pm_wake_owner") == 2
+    before = len(desk.jobs)
+    message = await actions.post_owner_message("atlas", "one more")
+    assert len(desk.jobs) == before                       # saved, not woken
+    assert message.body == "one more" and message.answered_at is None
+    notes = [m.body for m in desk.messages if m.author == "system"]
+    assert len(notes) == 1 and "2 times today" in notes[0] and "saved" in notes[0]
+    await actions.post_owner_message("atlas", "and another")
+    assert len([m for m in desk.messages if m.author == "system"]) == 1   # said once a day
+    # another desk has its own count
+    assert await actions.enqueue_pm("platform", "respond", source="owner") is not None

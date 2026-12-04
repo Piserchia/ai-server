@@ -33,7 +33,7 @@ def test_vocabularies_are_the_spec_values():
     assert rules.BLOCKED_ON == (
         "owner", "worker", "evaluation", "capability", "access", "quota", "external")
     assert rules.TERMINAL_STATUSES == ("closed", "cancelled", "done", "dismissed", "approved")
-    assert rules.PM_MODES == ("intake", "respond", "standup")
+    assert rules.PM_MODES == ("intake", "respond", "standup", "review")
     assert rules.DESK_KINDS == ("pm",)
 
 
@@ -488,3 +488,65 @@ def test_desk_role_is_read_only_from_a_job_the_desk_created():
     assert rules.desk_role({"desk": {}}, "desk") is None
     assert rules.desk_role(None, "desk") is None
     assert rules.OVERHEAD_ROLES == ("pm", "evaluator")
+
+
+# ── review wakes and backoff (phase 2) ──────────────────────────────────────
+
+
+def test_backoff_schedule():
+    assert rules.BACKOFF_S == (1800, 7200, 28800, 86400)        # 30 min, 2 h, 8 h, 24 h
+    assert rules.MAX_UNPRODUCTIVE == 3
+    for wakes, seconds in ((1, 1800), (2, 7200), (3, 28800), (4, 86400), (9, 86400), (0, 1800)):
+        assert rules.next_wake_after(wakes, NOW) == NOW + timedelta(seconds=seconds)
+
+
+def _order_row(status, *, finished_minutes_ago=None, updated_minutes_ago=0):
+    finished = None if finished_minutes_ago is None else NOW - timedelta(minutes=finished_minutes_ago)
+    return SimpleNamespace(id=uuid.uuid4(), status=status, round=1, finished_at=finished,
+                           updated_at=NOW - timedelta(minutes=updated_minutes_ago))
+
+
+def _triggers(item, orders=(), last_review_at=None):
+    return rules.review_triggers(item, list(orders), now=NOW, last_review_at=last_review_at)
+
+
+def test_review_triggers():
+    # every order passed: the manager checks the request as a whole
+    assert _triggers(_item(status="verifying"), [_order_row("passed")]) == ["orders_passed"]
+    # an order failed since the manager last looked
+    failed = _order_row("failed", finished_minutes_ago=5)
+    assert _triggers(_item(status="working"), [failed]) == ["order_failed"]
+    assert _triggers(_item(status="working"), [failed],
+                     last_review_at=NOW - timedelta(minutes=30)) == ["order_failed"]
+    # … but not one the manager has already been woken for
+    assert _triggers(_item(status="working"), [failed, _order_row("running")],
+                     last_review_at=NOW - timedelta(minutes=1)) == []
+    # asked, recorded, and nothing ordered ten minutes later
+    waiting = _item(status="planned", created_at=NOW - timedelta(minutes=11))
+    assert _triggers(waiting) == ["no_orders"]
+    assert _triggers(_item(status="open", created_at=NOW - timedelta(minutes=11))) == ["no_orders"]
+    assert _triggers(_item(status="planned", created_at=NOW - timedelta(minutes=9))) == []
+    # working, nothing alive, nothing changed for two hours
+    stalled = _item(status="working", updated_at=NOW - timedelta(hours=3))
+    assert _triggers(stalled, [_order_row("passed", updated_minutes_ago=121),
+                               _order_row("cancelled", updated_minutes_ago=300)]) == ["stalled"]
+    assert _triggers(stalled, [_order_row("running", updated_minutes_ago=300)]) == []
+    assert _triggers(stalled, [_order_row("queued", updated_minutes_ago=119)]) == []
+    # nothing wakes a manager for a request that waits on the owner or is done
+    for status in ("needs_owner", "blocked", "delivered", "closed", "cancelled"):
+        assert _triggers(_item(status=status, created_at=NOW - timedelta(days=2),
+                               updated_at=NOW - timedelta(days=2)), [failed]) == []
+
+
+def test_review_fingerprint_changes_with_the_request_or_its_orders():
+    item = _item(status="working")
+    order = _order_row("running")
+    before = rules.review_fingerprint(item, [order])
+    assert rules.review_fingerprint(item, [order]) == before
+    order.status = "passed"
+    assert rules.review_fingerprint(item, [order]) != before
+    order.status = "running"
+    item.updated_at = NOW
+    assert rules.review_fingerprint(item, [order]) != before
+    assert rules.review_fingerprint(_item(status="working"), []) != \
+        rules.review_fingerprint(_item(status="working"), [_order_row("queued")])

@@ -32,7 +32,7 @@ owner 2026-12-02). Roster of desks, names and voices: the repo-root
 
 | Agent | Role | Privilege | Purpose |
 |---|---|---|---|
-| `pm` | manager | read-only | Project manager for ONE desk (`desk=<id> mode=<intake\|respond\|standup>`): reads the project's primary sources, git history and jobs; writes its desk's cards, deliveries, chat replies and brief through the `desk` MCP tools (the desk ledger, `desk_*` tables); cannot edit a repo, dispatch a job, deploy or restart anything. |
+| `pm` | manager | read-only | Project manager for ONE desk (`desk=<id> mode=<intake\|respond\|standup\|review>`): reads the project's primary sources, git history and jobs; writes its desk's cards, deliveries, chat replies and brief through the `desk` MCP tools (the desk ledger, `desk_*` tables); cannot edit a repo, dispatch a job, deploy or restart anything. |
 | `pm-worker` | worker | guarded-writer | Builds ONE work order a manager opened: works in a clone of the project, tests through the `DESK-TEST` idiom, runs the `code-review` subagent, commits with the order's `Desk-Order:` trailer and pushes. No desk tools, no dispatch, no deploys; never waits for approval (the brief is the approved plan). |
 | `pm-evaluate` | worker | read-only | Judges ONE work order's commits against its acceptance criteria and records exactly one verdict through `record_verdict` (its only write). Anthropic models only (INV-21). Any skill tagged `desk-evaluator` with this privilege may be named as an order's evaluator. |
 

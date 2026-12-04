@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     desk_orders_per_request: int = 6
     desk_worker_jobs_per_day: int = 8
     desk_request_pause_usd: float = 25.0
+    # An owner message always wakes its manager, up to this many times per
+    # desk per UTC day (spec §5.4); beyond it the message is saved and said so.
+    desk_owner_wakes_per_day: int = 30
 
     # Domain (Phase 3+)
     server_domain: str = ""

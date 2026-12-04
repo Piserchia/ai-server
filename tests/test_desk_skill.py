@@ -54,10 +54,8 @@ def test_pm_body_covers_every_mode_and_the_hard_rules(pm):
     # every tool the server offers A MANAGER is explained (an evaluator's
     # `record_verdict` is its own skill's business)
     from src.desk.tools import specs_for
-    not_yet = {"open_work_order", "cancel_work_order", "desk_order"}   # phase 2 task 9 adds them
     for spec in specs_for("pm"):
-        if spec.name not in not_yet:
-            assert f"`{spec.name}`" in body, spec.name
+        assert f"`{spec.name}`" in body, spec.name
 
 
 def test_pm_modes_match_the_rules_vocabulary(pm):
@@ -166,3 +164,26 @@ def test_every_kind_a_desk_may_order_has_a_skill():
                for kind in desk.order_kinds
                if not (REPO / "skills" / kind / "SKILL.md").exists()]
     assert missing == []
+
+
+def test_the_manager_knows_how_to_order_work_and_how_to_review_it(pm):
+    # line breaks in the skill are layout, not content
+    body = " ".join(pm.body.split())
+    review = body.split("## Mode: review")[1].split("## Mode: standup")[0]
+    for phrase in (
+        "Did I deliver", "why not", "What removes it",
+        "worker, evaluation, capability, access, owner decision, quota, external",
+        "`record_delivery`", "`item_id`", "blocked_reason", "three",
+        "same brief",                       # never re-open an order unchanged
+    ):
+        assert phrase in review, phrase
+    for phrase in (
+        "only way you start work", "stand alone", "at most six", "`depends_on`",
+        "never write code", "needs the owner's approval", "order_kinds",
+        "orders_enabled",                   # what to say when building is switched off
+    ):
+        assert phrase in body, phrase
+    assert "cannot start work in this phase" not in body
+    assert "mode=<intake|respond|standup|review>" in body
+    respond = body.split("## Mode: respond")[1].split("## Mode: review")[0]
+    assert "open_work_order" in respond and "say what you ordered" in respond.lower()

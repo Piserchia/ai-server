@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -62,7 +63,8 @@ COLLECT_TIMEOUT_S = 900     # a git collection still running after this is repla
 _JOB_LOOKBACK = timedelta(days=3)
 
 
-_FAILED_WORDS = {"intake": "briefing", "standup": "daily check"}
+_FAILED_WORDS = {"intake": "briefing", "standup": "daily check", "review": "check of your request"}
+FAILED_STREAK_PAUSE = 3     # consecutive failed manager jobs before the manager is paused
 
 
 @dataclass
@@ -242,14 +244,7 @@ async def _wake_standups(desks: dict[str, Any], managers: dict[str, Any],
         if await store.count_events(desk_id, "pm_wake_system", window_start):
             continue                              # already tried inside this window
         if guards is None:                        # read once, only when needed
-            paused, _reset, _why = await quota.is_paused()
-            overhead = await store.desk_overhead_usd(now - timedelta(days=7))
-            guards = {
-                "paused": bool(paused),
-                "queue_depth": int(await redis.llen(QUEUE_JOBS)),
-                "overhead_ok": rules.week_overhead_ok(overhead,
-                                                      settings.desk_weekly_budget_usd),
-            }
+            guards = await _system_guards(now)
         allowed, reason = rules.may_system_wake(
             wakes_today=await store.count_events(desk_id, "pm_wake_system", day_start),
             cap=settings.desk_system_wakes_per_day, **guards)
@@ -292,7 +287,8 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     summary: dict[str, Any] = {"hired": [], "seeded": 0, "collected": None, "seen_jobs": 0,
                                "notes": 0, "rewoken": [], "gave_up": [], "standups": [],
                                "held": {}, "alerts": 0, "closed": 0,
-                               "orders": {**_NO_ORDERS, "held": {}}}
+                               "orders": {**_NO_ORDERS, "held": {}},
+                               "reviews": [], "review_held": {}, "paused": []}
     errors: list[str] = []
 
     async def step(name: str, work) -> Any:
@@ -344,11 +340,17 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
         managers = {m.desk_id: m for m in listed}
         seen = await step("pm jobs", lambda: _note_finished_pm_jobs(managers, now))
         summary["seen_jobs"] = seen or 0
+        summary["paused"] = await step(
+            "manager health", lambda: _manager_health(desks, managers)) or []
+        await step("review scores", lambda: _score_reviews(managers, now))
         notes = await step("check notes", lambda: _write_check_notes(managers, now))
         summary["notes"] = notes or 0
         woke = await step("re-wake", lambda: _rewake_unanswered(managers, now))
         if woke is not None:
             summary["rewoken"], summary["gave_up"] = woke
+        reviewed = await step("reviews", lambda: _wake_reviews(desks, managers, now))
+        if reviewed is not None:
+            summary["reviews"], summary["review_held"] = reviewed
         if collected is not None:
             stood = await step("standups", lambda: _wake_standups(desks, managers, now))
             if stood is not None:
@@ -356,6 +358,168 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     if errors:
         summary["errors"] = errors
     return summary
+
+
+# ── Review wakes, backoff, manager health (spec §5.4 steps 4 and 5) ─────────
+
+
+async def _system_guards(now: datetime) -> dict[str, Any]:
+    paused, _reset, _why = await quota.is_paused()
+    overhead = await store.desk_overhead_usd(now - timedelta(days=7))
+    return {"paused": bool(paused),
+            "queue_depth": int(await redis.llen(QUEUE_JOBS)),
+            "overhead_ok": rules.week_overhead_ok(overhead, settings.desk_weekly_budget_usd)}
+
+
+async def _orders_by_item() -> dict[Any, list[Any]]:
+    grouped: dict[Any, list[Any]] = {}
+    for order in await store.list_orders(limit=2000):
+        grouped.setdefault(order.item_id, []).append(order)
+    return grouped
+
+
+async def _wake_reviews(desks: dict[str, Any], managers: dict[str, Any],
+                        now: datetime) -> tuple[list[str], dict[str, str]]:
+    """Wake a manager in `review` mode for the requests that need it: all
+    orders passed, an order failed, nothing ordered, or stalled. One job per
+    desk, behind the same guards as a standup, and never for a request still
+    inside its backoff."""
+    woken: list[str] = []
+    held: dict[str, str] = {}
+    if not settings.desk_orders_enabled:
+        return woken, held
+    requests = await store.list_items(kinds=["request"], open_only=True, limit=500)
+    if not requests:
+        return woken, held
+    orders_of = await _orders_by_item()
+    guards: dict[str, Any] | None = None
+    day_start = _aware(now).replace(hour=0, minute=0, second=0, microsecond=0)
+    by_desk: dict[str, list[Any]] = {}
+    for item in requests:
+        by_desk.setdefault(item.desk_id, []).append(item)
+    for desk_id, items in by_desk.items():
+        manager = managers.get(desk_id)
+        if desk_id not in desks or manager is None or manager.status != "active":
+            continue
+        last_review: dict[Any, datetime] = {}
+        for event in await store.list_events(desk_id, "review_wake",
+                                             now - timedelta(days=30), limit=200):
+            if event.item_id is not None and event.item_id not in last_review:
+                last_review[event.item_id] = event.created_at      # newest first
+        triggers: list[dict[str, str]] = []
+        prints: dict[str, str] = {}
+        for item in items:
+            if item.next_wake_at is not None and _aware(item.next_wake_at) > _aware(now):
+                continue
+            mine = orders_of.get(item.id, [])
+            why = rules.review_triggers(item, mine, now=now,
+                                        last_review_at=last_review.get(item.id))
+            if why:
+                triggers.append({"item_id": str(item.id), "why": why[0]})
+                prints[str(item.id)] = rules.review_fingerprint(item, mine)
+        if not triggers or await store.pm_jobs_in_flight(desk_id):
+            continue
+        if guards is None:
+            guards = await _system_guards(now)
+        allowed, reason = rules.may_system_wake(
+            wakes_today=await store.count_events(desk_id, "pm_wake_system", day_start),
+            cap=settings.desk_system_wakes_per_day, **guards)
+        if not allowed:
+            held[desk_id] = reason
+            continue
+        try:
+            job = await actions.enqueue_pm(desk_id, "review", source="system",
+                                           triggers=triggers[:12])
+        except actions.WakeFailed:
+            continue
+        if job is None:
+            continue
+        for trigger in triggers[:12]:
+            await store.log_event(desk_id, "tick", "review_wake",
+                                  item_id=uuid.UUID(trigger["item_id"]), job_id=job.id,
+                                  data={"why": trigger["why"],
+                                        "fingerprint": prints[trigger["item_id"]]})
+        woken.append(desk_id)
+    return woken, held
+
+
+async def _score_reviews(managers: dict[str, Any], now: datetime) -> int:
+    """After a review job ends: did it change the requests it was woken for?
+    Unchanged → one more unproductive wake and a longer wait; after
+    `rules.MAX_UNPRODUCTIVE` the request goes to the owner and waking stops."""
+    scored = 0
+    since = now - _JOB_LOOKBACK
+    orders_of: dict[Any, list[Any]] | None = None
+    for desk_id in managers:
+        jobs = [j for j in await store.latest_pm_jobs(desk_id, since)
+                if ((j.payload or {}).get("desk") or {}).get("mode") == "review"]
+        if not jobs:
+            continue
+        done = await store.event_job_ids(desk_id, "review_scored", since)
+        wakes = await store.list_events(desk_id, "review_wake", since, limit=200)
+        for job in jobs:
+            if job.id in done:
+                continue
+            if orders_of is None:
+                orders_of = await _orders_by_item()
+            for wake in [w for w in wakes if w.job_id == job.id and w.item_id is not None]:
+                item = await store.get_item(wake.item_id)
+                if item is None or not rules.is_open(item.status):
+                    continue
+                before = (wake.data or {}).get("fingerprint")
+                after = rules.review_fingerprint(item, orders_of.get(item.id, []))
+                if before != after:
+                    if item.unproductive_wakes or item.next_wake_at is not None:
+                        await store.update_item(item.id, {"unproductive_wakes": 0,
+                                                          "next_wake_at": None})
+                    continue
+                count = int(item.unproductive_wakes or 0) + 1
+                fields: dict[str, Any] = {"unproductive_wakes": count,
+                                          "next_wake_at": rules.next_wake_after(count, now)}
+                if count >= rules.MAX_UNPRODUCTIVE:
+                    fields.update(
+                        status="needs_owner", blocked_on="owner", next_wake_at=None,
+                        blocked_reason=item.blocked_reason or (
+                            "three checks by the manager changed nothing; tell it what "
+                            "to do with this request"))
+                    await store.log_event(desk_id, "tick", "review_gave_up", item_id=item.id,
+                                          data={"wakes": count})
+                await store.update_item(item.id, fields)
+            await store.log_event(desk_id, "tick", "review_scored", job_id=job.id)
+            scored += 1
+    return scored
+
+
+async def _manager_health(desks: dict[str, Any], managers: dict[str, Any]) -> list[str]:
+    """Three failed manager jobs in a row: pause the manager and tell the
+    owner, urgently and once. The owner's Done on that card resumes it."""
+    paused: list[str] = []
+    for desk_id, manager in managers.items():
+        if desk_id not in desks or manager.status != "active" \
+                or int(manager.failed_streak or 0) < FAILED_STREAK_PAUSE:
+            continue
+        await store.update_manager(manager.id, status="paused")
+        manager.status = "paused"
+        ref = f"{actions.PM_HEALTH_PREFIX}{desk_id}"
+        if await store.open_item_by_source(desk_id, ref) is None:
+            await store.create_item(desk_id, "owner_action", {
+                "title": f"{manager.name} has failed three times in a row and is paused",
+                "why": (f"{manager.name}'s last three sessions on {desks[desk_id].label} "
+                        f"ended in failure, so it has been paused rather than left to "
+                        f"burn sessions. While it is paused nothing on this desk is "
+                        f"answered, checked or ordered."),
+                "unblocks": f"everything on the {desks[desk_id].label} desk",
+                "steps": ["Open the three failed sessions in the activity feed and read "
+                          "the last error.",
+                          "If it is something that has passed (a login lapse, the server "
+                          "restarting), press Done here: that puts the manager back to work."],
+                "effort": "5 min", "severity": "high", "source": "tick", "source_ref": ref,
+            }, created_by="tick")
+        await store.log_event(desk_id, "tick", "manager_paused",
+                              data={"name": manager.name,
+                                    "failed_streak": int(manager.failed_streak or 0)})
+        paused.append(desk_id)
+    return paused
 
 
 # ── Work orders: the orchestrator (spec §5.4 step 1) ────────────────────────
@@ -611,7 +775,8 @@ async def desk_loop(shutdown: asyncio.Event) -> None:
             summary = await tick_once(datetime.now(timezone.utc), state)
             state.ledger_down_logged = False
             if any(summary.get(k) for k in ("hired", "seeded", "rewoken", "gave_up",
-                                            "standups", "held", "alerts", "closed")) \
+                                            "standups", "held", "alerts", "closed",
+                                            "reviews", "review_held", "paused")) \
                     or any(summary["orders"].values()):
                 logger.info("desk tick: %s", {k: v for k, v in summary.items() if v})
         except LedgerUnavailable:

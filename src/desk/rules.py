@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
 # ── Vocabularies ────────────────────────────────────────────────────────────
@@ -39,7 +39,7 @@ TERMINAL_STATUSES: tuple[str, ...] = ("closed", "cancelled", "done", "dismissed"
 BLOCKED_ON: tuple[str, ...] = (
     "owner", "worker", "evaluation", "capability", "access", "quota", "external")
 SEVERITIES: tuple[str, ...] = ("low", "normal", "high")
-PM_MODES: tuple[str, ...] = ("intake", "respond", "standup")
+PM_MODES: tuple[str, ...] = ("intake", "respond", "standup", "review")
 MESSAGE_AUTHORS: tuple[str, ...] = ("owner", "pm", "system")
 DELIVERY_SOURCES: tuple[str, ...] = ("request", "loop", "session")
 WHY_NOT_RECORDED = "not recorded"
@@ -374,6 +374,56 @@ def parse_trailers(body: str | None) -> dict[str, str]:
 
 
 # ── Wake guards (spec §5.4 step 5) ──────────────────────────────────────────
+
+
+# ── Review wakes and backoff (spec §5.4 steps 4 and 5) ──────────────────────
+
+BACKOFF_S: tuple[int, ...] = (1800, 7200, 28800, 86400)    # 30 min, 2 h, 8 h, 24 h
+MAX_UNPRODUCTIVE = 3            # wakes that changed nothing before the owner is asked
+NO_ORDERS_AFTER_S = 600         # a recorded request with no order after this is reviewed
+STALLED_AFTER_S = 7200          # "working", nothing alive, nothing changed for this long
+_NO_REVIEW = ("needs_owner", "blocked", "delivered")
+
+
+def next_wake_after(unproductive_wakes: int, now: datetime) -> datetime:
+    """When a request whose last wake changed nothing may be woken for again."""
+    step = min(max(int(unproductive_wakes), 1), len(BACKOFF_S)) - 1
+    return now + timedelta(seconds=BACKOFF_S[step])
+
+
+def review_triggers(item: Any, orders: list[Any], *, now: datetime,
+                    last_review_at: datetime | None) -> list[str]:
+    """Why this request needs its manager to look at it now; empty = it does
+    not. Pure. A request that waits on the owner, is blocked, or is already
+    delivered never wakes a manager by itself."""
+    if item.kind != "request" or not is_open(item.status) or item.status in _NO_REVIEW:
+        return []
+    live = [o for o in orders if o.status != "cancelled"]
+    if item.status == "verifying":
+        return ["orders_passed"]
+    since = _aware(last_review_at) if last_review_at is not None else None
+    for order in live:
+        finished = getattr(order, "finished_at", None)
+        if order.status == "failed" and (since is None or finished is None
+                                         or _aware(finished) > since):
+            return ["order_failed"]
+    if item.status in ("open", "planned") and not orders:
+        age = (_aware(now) - _aware(item.created_at)).total_seconds()
+        return ["no_orders"] if age >= NO_ORDERS_AFTER_S else []
+    if item.status == "working" and not [o for o in live if o.status in
+                                         ("queued", "running", "evaluating")]:
+        stamps = [_aware(item.updated_at)] + [_aware(o.updated_at) for o in orders]
+        if (_aware(now) - max(stamps)).total_seconds() >= STALLED_AFTER_S:
+            return ["stalled"]
+    return []
+
+
+def review_fingerprint(item: Any, orders: list[Any]) -> str:
+    """What a review wake could have changed, as one comparable string: the
+    request's status and last-touched time, and every order's status and
+    round. Unchanged after the manager's session = an unproductive wake."""
+    rows = sorted(f"{o.id}:{o.status}:{o.round}" for o in orders)
+    return f"{item.status}|{_aware(item.updated_at).isoformat()}|{';'.join(rows)}"
 
 
 def week_overhead_ok(spent_usd: float, budget_usd: float) -> bool:
