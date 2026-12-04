@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.desk import tools
+from src.desk import rules, tools
 from src.desk.config import load_desks
 from src.desk.tools import ToolContext, ToolRefused
 from tests.desk_fakes import FakeStore
@@ -1253,3 +1253,58 @@ async def test_the_brief_lists_the_open_suggestions_and_the_cap(ledger):
     assert brief["suggestions"]["cap"] == 3
     assert [s["title"] for s in brief["suggestions"]["open"]] == [SUGGESTION["title"]]
     assert set(brief["suggestions"]["open"][0]) >= {"id", "title", "age"}
+
+
+# ── suggestion cards, task A3: what the manager does with the owner's answer ──
+
+
+async def _approved(ledger, **over):
+    """A suggestion the owner approved: the card, and the owner chat line."""
+    card = await ledger.create_item("atlas", "proposal", {
+        k: v for k, v in {**SUGGESTION, **over}.items() if k != "kind"}, created_by="pm:Ledger")
+    card.status = "approved"
+    line = await ledger.add_message("atlas", "owner", rules.proposal_line(card), item_id=card.id)
+    return card, line
+
+
+async def test_an_approved_suggestion_becomes_a_request_in_the_owners_words(ledger):
+    ctx = _ctx(ledger)
+    card, line = await _approved(ledger)
+    out = await tools.upsert_item(ctx, {
+        "kind": "request", "from_message": str(line.id), "title": "Redeploy Atlas",
+        "plan": ["Open one deploy order for atlas"], "acceptance": ["/healthz answers 200"]})
+    request = next(i for i in ledger.items if str(i.id) == out["id"])
+    assert request.kind == "request" and request.source == "owner"
+    assert request.body == f"Approved suggestion: {SUGGESTION['title']}"
+    assert request.parent_id == card.id                    # which suggestion it came from
+    again = await tools.upsert_item(ctx, {                 # the same yes is one request
+        "kind": "request", "from_message": str(line.id), "title": "Redeploy Atlas"})
+    assert again["id"] == out["id"] and again["created"] is False
+
+
+async def test_a_note_about_any_other_card_is_still_not_a_request(ledger):
+    ctx = _ctx(ledger)
+    # an owner's note on a suggestion that was NOT approved, and a line that
+    # only looks like an approval
+    open_card = await ledger.create_item("atlas", "proposal", {
+        k: v for k, v in SUGGESTION.items() if k != "kind"}, created_by="pm:Ledger")
+    forged = await ledger.add_message("atlas", "owner", rules.proposal_line(open_card),
+                                      item_id=open_card.id)
+    approved, _ = await _approved(ledger, title="Another")
+    other = await ledger.add_message("atlas", "owner", "Nudge: where is this?",
+                                     item_id=approved.id)
+    for message in (forged, other):
+        with pytest.raises(ToolRefused, match="note about a card"):
+            await tools.upsert_item(ctx, {"kind": "request", "from_message": str(message.id),
+                                          "title": "x"})
+
+
+async def test_the_brief_says_what_the_owner_turned_down_and_why(ledger):
+    ctx = _ctx(ledger)
+    card = await ledger.create_item("atlas", "proposal", {
+        k: v for k, v in SUGGESTION.items() if k != "kind"}, created_by="pm:Ledger")
+    card.status, card.answer = "dismissed", "Not until the season ends."
+    brief = await tools.desk_brief(ctx, {})
+    assert brief["suggestions"]["open"] == []
+    assert [(d["title"], d["owner_said"]) for d in brief["suggestions"]["turned_down"]] == [
+        (SUGGESTION["title"], "Not until the season ends.")]

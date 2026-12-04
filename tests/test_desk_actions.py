@@ -657,3 +657,75 @@ async def test_a_worker_and_an_evaluator_job_ask_for_an_isolated_clone_themselve
         kind="deploy-director", lane="claude", title="Deploy it", brief="Deploy."))
     director = await actions.enqueue_order_job(deploy, role="worker")
     assert "isolation" not in director.payload        # read-only, runs from the server root
+
+
+# ── suggestion cards (plan 2026-12-04, task A3): the owner's Approve / Dismiss ─
+
+SUGGESTION = {"title": "Redeploy Atlas onto the code already on master",
+              "why": "Production still serves October's code.",
+              "plan": ["Open one deploy order for atlas"], "effort": "one deploy"}
+
+
+async def _suggestion(desk, **over):
+    return await desk.create_item("atlas", "proposal", {**SUGGESTION, **over},
+                                  created_by="pm:Ledger")
+
+
+async def test_approving_a_suggestion_tells_the_manager_in_the_owners_voice(desk):
+    card = await _suggestion(desk)
+    await actions.item_action(str(card.id), "approve")
+    assert card.status == "approved"
+    said = [m for m in desk.messages if m.author == "owner"]
+    assert [m.body for m in said] == [f"Approved suggestion: {SUGGESTION['title']}"]
+    assert said[0].item_id == card.id                       # which card the yes is about
+    job = desk.jobs[-1]                                     # the manager is woken, at the front
+    assert job.kind == "pm" and job.payload["desk"]["mode"] == "respond"
+    assert (await _queue(desk))[0] == str(job.id)
+    assert [e.event for e in desk.events if e.event == "proposal_approved"] == ["proposal_approved"]
+
+
+async def test_a_second_approve_changes_nothing(desk):
+    card = await _suggestion(desk)
+    await actions.item_action(str(card.id), "approve")
+    with pytest.raises(ActionRefused, match="already approved"):
+        await actions.item_action(str(card.id), "approve")
+    assert len([m for m in desk.messages if m.author == "owner"]) == 1
+    assert len([j for j in desk.jobs if j.kind == "pm"]) == 1
+
+
+async def test_a_suggestion_the_manager_withdrew_cannot_be_approved(desk):
+    card = await _suggestion(desk, status="dismissed")
+    with pytest.raises(ActionRefused, match="already dismissed"):
+        await actions.item_action(str(card.id), "approve")
+    assert desk.messages == [] and desk.jobs == []
+
+
+async def test_approve_still_records_the_yes_when_the_manager_cannot_be_woken(desk):
+    card = await _suggestion(desk)
+    manager = await desk.current_manager("atlas")
+    manager.status = "paused"
+    await actions.item_action(str(card.id), "approve")
+    assert card.status == "approved"
+    assert [m.body for m in desk.messages if m.author == "owner"] == [
+        f"Approved suggestion: {SUGGESTION['title']}"]      # read at the manager's next wake
+    assert [j for j in desk.jobs if j.kind == "pm"] == []
+
+
+async def test_dismissing_a_suggestion_keeps_the_owners_reason(desk):
+    card = await _suggestion(desk)
+    await actions.item_action(str(card.id), "dismiss", answer="  Not until the season ends.  ")
+    assert card.status == "dismissed" and card.answer == "Not until the season ends."
+    event = [e for e in desk.events if e.event == "proposal_dismissed"][-1]
+    assert event.data == {"title": SUGGESTION["title"], "note": "Not until the season ends."}
+    assert desk.jobs == []                                  # a no costs nothing: nobody is woken
+    quiet = await _suggestion(desk, title="Another")
+    await actions.item_action(str(quiet.id), "dismiss")     # the reason is optional
+    assert quiet.status == "dismissed" and not quiet.answer
+
+
+async def test_only_approve_and_dismiss_exist_for_a_suggestion(desk):
+    card = await _suggestion(desk)
+    for action in ("done", "answer", "snooze", "nudge", "cancel", "reopen"):
+        with pytest.raises(ActionRefused):
+            await actions.item_action(str(card.id), action, answer="x")
+    assert card.status == "open"

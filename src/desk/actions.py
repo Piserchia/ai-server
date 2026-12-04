@@ -51,7 +51,7 @@ _ALLOWED: dict[str, tuple[str, ...]] = {
     "owner_action": ("answer", "done", "snooze", "dismiss", "reopen", "approve"),
     "request": ("nudge", "cancel", "reopen"),
     "workstream": ("nudge",),
-    "proposal": ("dismiss",),
+    "proposal": ("approve", "dismiss"),
 }
 _KIND_WORDS = {"owner_action": "an owner action", "request": "a request",
                "workstream": "a workstream", "proposal": "a proposal"}
@@ -422,6 +422,21 @@ async def approve_deploy(card_id: Any) -> DeskItem:
     return updated or card
 
 
+async def approve_proposal(item: Any) -> DeskItem:
+    """The owner's yes to a suggestion. The card closes as `approved`, and the
+    yes is said to the manager as ONE owner chat line about that card
+    (`rules.proposal_line`), which wakes it at the front of the queue. The
+    manager then records the request and orders the work exactly as it would
+    for a typed request: an approval gives it no power it did not have. If the
+    manager cannot be woken (paused, the day's wake limit) the line is still
+    stored and read at its next wake."""
+    updated = await store.update_item(item.id, {"status": "approved"})
+    await store.log_event(item.desk_id, "owner", "proposal_approved", item_id=item.id,
+                          data={"title": item.title})
+    await _owner_says(item.desk_id, rules.proposal_line(item), item_id=item.id)
+    return updated or item
+
+
 async def close_approval_cards(desk_id: str, request_id: Any) -> int:
     """Dismiss the open "go on spending?" / "deploy this?" cards of a request
     that has been cancelled or closed: there is nothing left to approve, and a
@@ -587,6 +602,8 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
         # "go on spending" and "deploy this". Neither has a tool an agent holds.
         if not is_open:
             raise ActionRefused(f"This card is already {item.status}.")
+        if item.kind == "proposal":
+            return await approve_proposal(item)
         ref = str(item.source_ref or "")
         if ref.startswith(rules.SPEND_SOURCE_PREFIX):
             return await approve_spend(key)
@@ -613,6 +630,12 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
         fields = {"snoozed_until": utcnow() + timedelta(days=span)}
     elif action == "dismiss":
         fields = {"status": "dismissed"}
+        if item.kind == "proposal":
+            # Why not, in the owner's words (optional): the manager is shown it,
+            # so the same thing is not suggested again.
+            reason = rules.clip((answer or "").strip(), 500)
+            if reason:
+                fields["answer"] = reason
     elif action == "cancel":
         fields = {"status": "cancelled"}
     else:                                # nudge: no change to the card itself
@@ -628,6 +651,9 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
             await store.update_manager(manager.id, status="active", failed_streak=0)
             await store.log_event(item.desk_id, "owner", "manager_resumed",
                                   data={"name": manager.name})
+    if action == "dismiss" and item.kind == "proposal":
+        await store.log_event(item.desk_id, "owner", "proposal_dismissed", item_id=key,
+                              data={"title": item.title, "note": fields.get("answer")})
     if action == "cancel" and item.kind == "request":
         # Its work orders stop with it, and so do their live jobs.
         for order in await store.list_orders(item_id=key, open_only=True):

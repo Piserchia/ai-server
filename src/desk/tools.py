@@ -252,7 +252,15 @@ async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
             "cap": rules.MAX_OPEN_PROPOSALS,
             "open": [{"id": str(i.id), "title": i.title,
                       "age": rules.humanize_age(i.created_at, now)}
-                     for i in items if i.kind == "proposal"]},
+                     for i in items if i.kind == "proposal"],
+            # What the owner said no to lately, so it is not suggested again.
+            "turned_down": [{"title": i.title, "owner_said": i.answer,
+                             "age": rules.humanize_age(i.updated_at, now)}
+                            for i in await store.list_items(
+                                desk_id=ctx.desk_id, kinds=["proposal"], open_only=False,
+                                limit=40)
+                            if i.status == "dismissed"
+                            and rules._aware(i.updated_at) >= now - timedelta(days=30)][:10]},
         "orders_enabled": bool(settings.desk_orders_enabled),
         "order_kinds": list(desk.order_kinds),
         "orders": [{"id": str(o.id), "request": str(o.item_id), "title": o.title,
@@ -400,9 +408,19 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         if message.author != "owner":
             raise ToolRefused("that is not a message from the owner")
         if message.item_id is not None:
-            raise ToolRefused(
-                "that message is a note about a card (the owner clicked Done, Answer or "
-                "Nudge on it), not a new request; update that card instead")
+            # A note about a card is not a new request — with ONE exception:
+            # the line the owner's Approve on a suggestion stores. That yes is
+            # the request, and the suggestion it answers is recorded as its
+            # parent.
+            about = await store.get_item(message.item_id)
+            approved = (about is not None and about.kind == "proposal"
+                        and about.status == "approved" and about.desk_id == ctx.desk_id
+                        and message.body == rules.proposal_line(about))
+            if not approved:
+                raise ToolRefused(
+                    "that message is a note about a card (the owner clicked Done, Answer "
+                    "or Nudge on it), not a new request; update that card instead")
+            fields["parent_id"] = about.id
         fields.update(body=message.body, source="owner", source_ref=f"message:{message.id}")
 
     if args.get("parent_id"):

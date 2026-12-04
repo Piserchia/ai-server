@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions, task A3: the owner approves or dismisses a suggestion
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A3.
+**Files changed**: `src/desk/actions.py` (`approve_proposal`; `item_action` accepts `approve` and `dismiss` on a proposal, a dismissal keeps the owner's optional reason in `answer` and logs `proposal_dismissed`), `src/desk/tools.py` (a request may be recorded from the owner chat line an approval stored — the one exception to "a note about a card is not a request" — with the suggestion as its `parent_id`; `desk_brief.suggestions.turned_down`), tests.
+**Why**: Approve must cost the owner one click and give the manager no new power: the yes is one owner chat line about that card, the manager is woken at the front of the queue, and it records the request and orders the work through the same tools, caps and checks as a typed request.
+**Side effects**: none for existing cards. Approving while the manager is paused or past its daily wake limit still stores the line; it is read at the next wake.
+**Gotchas discovered**: `upsert_item(kind="request")` refuses a `from_message` that is about a card; the approval line is about the suggestion card, so that rule needed its one exception — and it checks that the card is an APPROVED proposal of this desk and that the line is exactly `rules.proposal_line(card)`.
+
 ## 2026-12-04 — Suggestions, task A2: a manager can suggest work
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A2.
