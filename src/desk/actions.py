@@ -204,6 +204,12 @@ def order_job_payload(desk: DeskSpec, order: Any, role: str) -> dict[str, Any]:
     payload: dict[str, Any] = {"desk": {
         "role": role, "desk_id": desk.id, "item_id": str(order.item_id),
         "order_id": str(order.id), "round": int(order.round)}}
+    if order.kind not in orders.NO_EVALUATOR_KINDS:
+        # A second belt beside the roster loader's check of the skill: the
+        # runner lets a payload TIGHTEN isolation (never loosen it), so a
+        # worker or evaluator job is in a guarded clone whatever its skill
+        # file says by the time it runs.
+        payload["isolation"] = "workspace"
     if desk.primary and order.kind not in orders.NO_EVALUATOR_KINDS:
         # A deploy director runs from the server root and reads its target
         # from its description; everything else works in the desk's project.

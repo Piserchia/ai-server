@@ -408,7 +408,7 @@ findings that were cheap and real.
 |---|---|---|
 | F1 | A manager with nothing to change writes why in `blocked_reason`; touching the card reset the three-strikes count, so one request could wake its manager for ever | The comparison is the request's status and each order's status and round; the card's last-touched time is not in it |
 | F2 | `research-report` / `research-deep` run with no clone and no guard hooks, and a manager's free-text brief could start one | The roster loader refuses a kind whose skill is not `isolation: workspace`; the knowledge desk orders `pm-worker` only |
-| F3 | A job that reads `completed` was taken as success: a deploy director that stopped at its preflight passed its order, and a session that died on an API error went to the evaluator | A deploy order passes only when its director ended ok and enqueued a deploy job; otherwise it fails with the director's own words. A completed worker with a bad reason is retried once, then fails; out of turns goes to the evaluator |
+| F3 | A job that reads `completed` was taken as success: a deploy director that stopped at its preflight passed its order, and a session that died on an API error went to the evaluator | A deploy order passes only when its director dispatched an actual deploy (a `server-deploy` / `*-redeploy` job it created through the dispatch tool); otherwise it fails with the director's own words. A completed worker with a bad reason is retried once, then fails; out of turns goes to the evaluator |
 | F4 | An order waiting on a failed or cancelled order waited for ever and counted as alive | It fails with it, which wakes the manager to plan both again |
 | F5 | The rule "this project's deploys need the owner" lived only in the project's manifest, which a worker can edit | `desk.yml` can say `approval: owner`, which wins without reading the manifest; content-forge has it. The worker skill names the manifest's `delivery:` block as the owner's |
 | F6 | A review wake suppressed that desk's standup for twenty hours | Only a standup does |
@@ -434,10 +434,12 @@ checkout, which a project with an in-place virtualenv does in every test
 command. The first rewrite (no file, still `2>&1`) was refused by the real
 guard too. So a worker now runs tests through `scripts/desk-test.sh`, whose
 path is in its brief: no redirection in the worker's command, and the label
-after `cmd=` is written by the script from what really ran. A `DESK-TEST`
-line produced any other way is recorded and shown to the evaluator as the
-worker's claim. The guard itself (`src/runner/guards.py`, protected) is
-unchanged.
+after `cmd=` is written by the script from what really ran. Only ONE plain
+call of the server's own script counts as evidence; a `DESK-TEST` line that
+came about any other way (typed, behind a `cd … &&`, piped, from a file of
+the same name in the clone) is recorded and shown to the evaluator as the
+worker's claim, with what its shell was given. The guard itself
+(`src/runner/guards.py`, protected) is unchanged.
 
 Deferred, with the reason each is safe to ship:
 
@@ -461,11 +463,50 @@ Deferred, with the reason each is safe to ship:
 7. The deploy approval card has no what's-deploying summary (spec §5.6).
 8. The $25 pause is soft: parallel workers can pass it before the first cost
    is stamped.
-9. A worker that writes its own file named `scripts/desk-test.sh` and runs
-   that would have its line counted as wrapped. The threat here is a sloppy
-   label, not a hostile worker; the evaluator re-checks from the commits.
+9. Two `record_verdict` calls racing from one evaluator session are guarded
+   on the order's status only. One session calls it once.
+10. The wrapper's path is under the production checkout, so a call that also
+    has `git …`, `cp`, `rm` or any `>` in it is denied whole by the guard.
+    The brief and the skill say to run it in a call of its own; a worker
+    that does not loses a turn, not evidence.
 
 The owner's, not a code change: the weekly office budget was $29.12 of $40 on
 2026-12-04 and evaluators now count toward it (`DESK_WEEKLY_BUDGET_USD`, in
 the protected `.env`). Until it is raised, a system wake can be held with
 "weekly desk budget used"; the owner's own messages still wake a manager.
+
+### The second look (same reviewer, `5e8a16e..6eb19ac`): "NOT YET", two must-fixes
+
+Both were in code the fix pass itself had added, and both were real.
+
+1. **A deploy order still passed when nothing was dispatched.** The check
+   was "the director's job has a child". The runner gives any finished job a
+   `_writeback` child when its checkout was dirty, and a director's checkout
+   is production; a director also dispatches its own verify run. Now only a
+   deploy executor created through the dispatch tool counts
+   (`store.dispatched_deploy`, `orders.is_deploy_executor`). And once a
+   deploy IS dispatched the order passes however the director's session
+   ended, so a director killed by the deploy's own restart is not run a
+   second time.
+2. **"Stop this request" ended in an error message.** The server now closes
+   the card with the request; the app still dismissed it afterwards and
+   showed "This card is already dismissed". One call now. The browser driver
+   clicks the button and reads the result (46 checks; it fails on the old
+   code).
+
+Taken in the same pass: a failing test could hide behind `| tail` in a quoted
+line (the wrapper now runs it with `pipefail`); `VAR=value cmd` as separate
+arguments read exit 127; `bash <wrapper> cd app && pytest` recorded `cd app`
+(a bare shell word is refused with how to say it); `wrapped` was two
+substring tests (now one plain call of the server's script, label equal to
+its arguments); approval cards outlived a request closed by the manager, the
+seven-day close or a thumbs-up (the tick dismisses them, one place); a
+corrupt skill file escaped as the registry's own error and every Desk route
+answered a bare 500 (now a `DeskConfigError`); the default `pm-worker` of a
+desk with no `orders:` block skipped the isolation check; every worker and
+evaluator job now also asks for `isolation: workspace` in its payload; an
+order that fails takes its dependents with it in the same tick, so the
+manager is woken once; a director result that is not a mapping no longer
+breaks the step; the roster tests no longer depend on where `SERVER_ROOT`
+points.
+

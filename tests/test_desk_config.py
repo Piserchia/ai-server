@@ -29,9 +29,20 @@ desks:
 
 
 def _write(tmp_path, text: str) -> Path:
+    """A roster in `tmp_path`, with the repository's skills beside it — the
+    loader looks an ordered kind's skill up there, so these tests do not
+    depend on where SERVER_ROOT points."""
     p = tmp_path / "desk.yml"
     p.write_text(text)
+    if not (tmp_path / "skills").exists():
+        (tmp_path / "skills").symlink_to(REPO / "skills", target_is_directory=True)
     return p
+
+
+def _skill(tmp_path, name: str, frontmatter: str) -> None:
+    folder = tmp_path / "skills" / name
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(f"---\n{frontmatter}---\n\nBody.\n")
 
 
 def test_repo_file_loads_eight_desks():
@@ -234,3 +245,32 @@ def test_repo_file_order_lists():
     # the server itself is ordered through platform kinds, which arrive in milestone 2
     assert desks["platform"].order_kinds == () and desks["platform"].deploy_target is None
     assert not [k for d in desks.values() for k in d.order_kinds if orders.is_forbidden_kind(k)]
+
+
+# ── second review of milestone 1 ────────────────────────────────────────────
+
+
+def test_the_tests_above_do_not_depend_on_the_servers_skills(tmp_path, monkeypatch):
+    # They failed in a checkout whose SERVER_ROOT points at a tree without the
+    # new skills (the dev checkout's .env points at production).
+    from src.config import settings
+    monkeypatch.setattr(settings, "server_root", tmp_path / "nowhere")
+    desk = load_desks(_write(tmp_path, _MINIMAL + _ORDERS))["alpha"]
+    assert desk.order_kinds == ("pm-worker", "deploy-director")
+
+
+def test_a_desk_with_no_orders_block_gets_the_same_isolation_check(tmp_path):
+    # The default kind was handed out unchecked.
+    _skill(tmp_path, "pm-worker", "name: pm-worker\ndescription: x\nisolation: none\n")
+    with pytest.raises(DeskConfigError, match="alpha.*pm-worker.*isolat"):
+        load_desks(_write(tmp_path, _MINIMAL))
+
+
+def test_a_skill_file_that_cannot_be_read_is_a_config_error_in_a_sentence(tmp_path):
+    # It used to escape as the registry's own exception: every Desk route
+    # answered a bare 500 instead of "desk.yml cannot be used: …".
+    folder = tmp_path / "skills" / "pm-worker"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: [unclosed\n---\nBody.\n")
+    with pytest.raises(DeskConfigError, match="alpha.*pm-worker.*cannot be read"):
+        load_desks(_write(tmp_path, _MINIMAL + _ORDERS))

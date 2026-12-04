@@ -20,6 +20,7 @@ Vocabulary
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Collection, Sequence
@@ -66,6 +67,15 @@ _LIVE_JOB = ("queued", "deferred", "running", "awaiting_user")
 # included — as a write, and refuses a command that has one and also names a
 # path under the production checkout (an in-place project's virtualenv).
 TEST_WRAPPER = "scripts/desk-test.sh"
+
+
+def is_deploy_executor(kind: Any) -> bool:
+    """Is a job of this kind an actual deploy — what a deploy director
+    dispatches when its preflight is green? A director's job is also the
+    parent of other things (the runner's own `_writeback` clean-up job, the
+    director's verify run), and none of those means a deploy went out."""
+    name = normalize_kind(kind) if isinstance(kind, str) else ""
+    return name == "server-deploy" or name.endswith("-redeploy")
 
 
 def test_command(wrapper: str) -> str:
@@ -209,14 +219,17 @@ def next_step(order: Any, *, worker_job: Any, eval_job: Any, deps_passed: bool,
             return Step("fail", "its worker job was cancelled")
         why = worker_job.terminal_reason or "error"
         deploy = order.kind in NO_EVALUATOR_KINDS
+        if deploy and deploy_dispatched:
+            # The deploy went out, however the director's own session ended
+            # (a server deploy restarts the runner under it). Running a second
+            # director would dispatch the same deploy again.
+            return Step("pass")
         if worker_job.status == "completed":
             # `completed` is not `succeeded`: the runner records some sessions
             # that died (an API error on the last turn) as completed, with a
             # reason that says otherwise.
             ended_ok = worker_job.terminal_reason in _OK_REASONS
             if deploy:
-                if ended_ok and deploy_dispatched:
-                    return Step("pass")
                 if ended_ok:
                     return Step("fail", "the deploy director did not dispatch a deploy")
                 if worker_job.terminal_reason == "max_turns":
@@ -292,11 +305,12 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
         "## How this order is checked",
         f"- Every commit you make carries this trailer on its own line: "
         f"`Desk-Order: {order.id}`",
-        "- Run each test or check through the Desk's test wrapper, one per call, so the "
-        "result is on record:",
+        "- Run each test or check through the Desk's test wrapper, in a Bash call of its "
+        "own with nothing before or after it, so the result is on record:",
         f"  `{test_command(test_wrapper)}`",
-        "  Give it the bare command (or one quoted shell line). It captures both output "
-        "streams itself: add no redirection (`>`, `2>&1`) of your own.",
+        "  Give it the bare command. Anything with `cd`, `&&`, a pipe or a variable in "
+        "front goes as one quoted shell line: `'cd frontend && npm test'`. It captures "
+        "both output streams itself: add no redirection (`>`, `2>&1`) of your own.",
         "- Push before you finish: your clone is deleted afterwards.",
     ]
     return "\n".join(parts)
@@ -311,10 +325,11 @@ def _evidence_lines(evidence: dict[str, Any] | None) -> list[str]:
         tail = f": {test.get('tail')}" if test.get("tail") else ""
         line = f"- `{test.get('command')}` → exit {test.get('exit')}{tail}"
         if not test.get("wrapped"):
-            # Through the wrapper the label is the command that ran. This line
-            # was produced some other way, so its label is whatever was typed.
-            line += (" — not run through the Desk's test wrapper, so this line is only "
-                     f"the worker's claim; its shell was given: `{test.get('ran') or '?'}`")
+            # One plain call of the wrapper puts the command that ran on the
+            # line. This line came about some other way, so read what the
+            # shell was really given.
+            line += (" — not one plain call of the Desk's test wrapper, so this line is "
+                     f"only the worker's claim; its shell was given: `{test.get('ran') or '?'}`")
         lines.append(line)
     return lines
 
@@ -367,12 +382,46 @@ def deploy_description(target: str, *, order_id: Any = None) -> str:
 # ── What the audit log proves ───────────────────────────────────────────────
 
 
-def evidence_from_audit(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
+_SHELL_OPERATOR = re.compile(r"^[();<>|&]+$")
+
+
+def plain_wrapper_call(command: str, label: str, wrapper: str | None = None) -> bool:
+    """Pure. Is `command` exactly ONE call of the Desk's test wrapper — nothing
+    before it, nothing after it — whose arguments are the `label` the DESK-TEST
+    line carries? Only then is the line the script's own word about what ran.
+
+    `wrapper` is the server's script, path and all; without it any path ending
+    in `TEST_WRAPPER` is accepted. Anything else — a typed line, a `cd … &&`
+    in front, a pipe behind, a file of the same name in the worker's clone —
+    is not."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:                       # an unbalanced quote
+        return False
+    if len(tokens) < 3 or tokens[0] != "bash":
+        return False
+    script = tokens[1]
+    if wrapper is not None:
+        if script != wrapper:
+            return False
+    elif not script.endswith("/" + TEST_WRAPPER):
+        return False
+    args = tokens[2:]
+    if any(_SHELL_OPERATOR.match(token) for token in args):
+        return False
+    return " ".join(" ".join(args).split()) == " ".join(str(label).split())
+
+
+def evidence_from_audit(events: Sequence[dict[str, Any]],
+                        wrapper: str | None = None) -> dict[str, Any]:
     """Pure. What a worker job's audit log shows it actually ran: every Bash
     call whose output began with a DESK-TEST line, with the exit code on it.
-    `wrapped` says the line came from the Desk's test wrapper and nothing the
-    worker typed; `ran` is what the shell was given. A line in the worker's
-    prose is a claim and is ignored."""
+    `ran` is what the shell was given. `wrapped` is true only for one plain
+    call of the Desk's test wrapper (`plain_wrapper_call`; `wrapper` is the
+    server's script) — the evaluator is shown `ran` for every other line. A
+    line in the worker's prose is a claim and is ignored."""
     commands: dict[str, str] = {}
     tests: list[dict[str, Any]] = []
     base_sha: str | None = None
@@ -385,6 +434,8 @@ def evidence_from_audit(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
             denied += 1
         elif kind == "tool_use" and event.get("tool_name") == "Bash":
             command = (event.get("input") or {}).get("command") or ""
+            # Only a call that names the wrapper or the marker can be a test
+            # run: a `cat` of a file that happens to hold such a line is not.
             if (TEST_WRAPPER in command or "DESK-TEST" in command) \
                     and event.get("tool_use_id"):
                 commands[event["tool_use_id"]] = command
@@ -392,14 +443,12 @@ def evidence_from_audit(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
             lines = str(event.get("result_preview") or "").splitlines()
             found = _TEST_LINE.match(lines[0].strip()) if lines else None
             if found:
-                tail = rules.clip("\n".join(lines[1:]).strip(), 400) or ""
                 command = commands[event["tool_use_id"]]
-                tests.append({"command": found.group(2).strip(), "exit": int(found.group(1)),
+                label = found.group(2).strip()
+                tail = rules.clip("\n".join(lines[1:]).strip(), 400) or ""
+                tests.append({"command": label, "exit": int(found.group(1)),
                               "tail": tail, "ran": rules.clip(command, 300) or "",
-                              # A wrapped call has no reason to contain the
-                              # marker itself: the script prints it.
-                              "wrapped": TEST_WRAPPER in command
-                              and "DESK-TEST" not in command})
+                              "wrapped": plain_wrapper_call(command, label, wrapper)})
     return {"tests": tests, "base_sha": base_sha, "denied": denied}
 
 

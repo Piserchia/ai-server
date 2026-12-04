@@ -82,6 +82,18 @@ function check(name, ok, detail = "") {
 
 const text = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || "")`;
 const click = (sel) => evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
+// Click the button `label` inside the Needs-you card whose title contains `title`.
+function clickInSlip(title, label) {
+  return evaluate(`(() => {
+    const slip = [...document.querySelectorAll("li.slip")].find((li) =>
+      (li.querySelector(".slip-title")?.textContent || "").includes(${JSON.stringify(title)}));
+    if (!slip) throw new Error("no card titled " + ${JSON.stringify(title)});
+    const b = [...slip.querySelectorAll("button")].find((x) => x.textContent.trim() === ${JSON.stringify(label)});
+    if (!b) throw new Error("no button " + ${JSON.stringify(label)} + " on that card");
+    b.click();
+  })()`);
+}
+
 function clickButton(label, scope = "document") {
   return evaluate(`(() => {
     const b = [...${scope}.querySelectorAll("button")].find((x) => x.textContent.trim() === ${JSON.stringify(label)});
@@ -123,8 +135,8 @@ async function main() {
 
   // ── Home ────────────────────────────────────────────────────────────────
   await send("Page.navigate", { url: `${BASE}/desk#/` });
-  await waitFor(`document.querySelectorAll(".slips > li").length === 6`, "six slips");
-  check("home headline", await evaluate(text(".tray-title")) === "Six things need you.",
+  await waitFor(`document.querySelectorAll(".slips > li").length === 7`, "seven slips");
+  check("home headline", await evaluate(text(".tray-title")) === "Seven things need you.",
     await evaluate(text(".tray-title")));
   check("eight project rows",
     await evaluate(`document.querySelectorAll(".desk-row").length`) === 8);
@@ -153,14 +165,14 @@ async function main() {
   check("both slips still open after a poll",
     await evaluate(`document.querySelectorAll(".slip-detail").length`) === 2);
   await clickButton("Send answer");
-  await waitFor(`document.querySelectorAll(".slips > li").length === 5`, "five slips after answering");
-  check("answering removes the card", await evaluate(text(".tray-title")) === "Five things need you.",
+  await waitFor(`document.querySelectorAll(".slips > li").length === 6`, "six slips after answering");
+  check("answering removes the card", await evaluate(text(".tray-title")) === "Six things need you.",
     await evaluate(text(".tray-title")));
   check("a toast confirms it", (await evaluate(text("#toasts"))).includes("Answer sent"));
 
   await clickButton("Snooze 3 days");
-  await waitFor(`document.querySelectorAll(".slips > li").length === 4`, "four slips after snoozing");
-  check("snoozing hides the card", await evaluate(text(".tray-title")) === "Four things need you.");
+  await waitFor(`document.querySelectorAll(".slips > li").length === 5`, "five slips after snoozing");
+  check("snoozing hides the card", await evaluate(text(".tray-title")) === "Five things need you.");
 
   // ── Project ─────────────────────────────────────────────────────────────
   await click(`a.desk-link[href="#/p/atlas"]`);
@@ -274,8 +286,27 @@ async function main() {
   check("the request is open again on the board",
     (await evaluate(text(".board"))).includes("Show the tiebreaker on the standings page"));
 
+  // Stop: saying no to a spend question stops the request, and says so. The
+  // server closes the card with the request; the app once dismissed it again
+  // afterwards and showed "already dismissed" instead.
+  await clickInSlip("has cost $26.40", "Decide");
+  await waitFor(`document.querySelector(".slip-detail")`, "the spend question");
+  check("a spend question offers Keep building and Stop this request",
+    (await evaluate(text(".slip-detail"))).includes("Keep building")
+      && (await evaluate(text(".slip-detail"))).includes("Stop this request"));
+  await clickButton("Stop this request");
+  await waitFor(`!document.querySelector(".slip-detail")`, "the spend card to leave");
+  const stopToasts = await evaluate(text("#toasts"));
+  check("stopping a request says so and shows no error",
+    stopToasts.includes("Request stopped") && !stopToasts.includes("already")
+      && await evaluate(`!document.querySelector("#toasts .bad, #toasts .toast-bad")`),
+    stopToasts.slice(0, 120));
+  await waitFor(`!${text(".board")}.includes("Rebuild the picks import")`,
+    "the stopped request to leave the board");
+  check("the stopped request is off the board", true);
+
   // Approve: the deploy question has one button and no answer box
-  await clickButton("Decide");
+  await clickInSlip("Approve deploying pickem", "Decide");
   await waitFor(`document.querySelector(".slip-detail")`, "the deploy question");
   check("an approval card has an Approve button and no answer box",
     await evaluate(`!document.querySelector(".slip-detail .answer-box")`)

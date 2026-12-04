@@ -40,8 +40,11 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   `orders:` — the kinds of work that desk's manager may order, its deploy
   target, and `approval: owner` where a deploy always needs the owner
   whatever the project's manifest says (`DeskSpec.deploy_approval`). The
-  loader refuses a kind whose skill does not exist or does not run in an
-  isolated clone (`isolation: workspace`), the deploy director excepted.
+  loader refuses a kind — listed, or the default `pm-worker` of a desk with
+  no `orders:` block — whose skill does not exist, cannot be read, or does
+  not run in an isolated clone (`isolation: workspace`), the deploy director
+  excepted; all as `DeskConfigError`. Every worker and evaluator job also
+  carries `payload.isolation = "workspace"` (a payload can only tighten).
 - **Orchestrator** (the tick's `orders` step, phase 2) — every open work
   order moves at most one step per tick. `orders.next_step` decides, the
   tick performs: `queued → running` (worker job) `→ evaluating` (evaluator
@@ -58,9 +61,13 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   worker's brief), which prints `DESK-TEST exit=<code> cmd=<what ran>`
   first. `orders.evidence_from_audit` reads that line back from the job's
   audit log; each entry carries `ran` (what the shell was given) and
-  `wrapped` (false = the worker typed the line itself, and the evaluator is
-  told so). A script and not a shell idiom because the workspace guard
-  counts any `>`, `2>&1` included, as a write.
+  `wrapped`: true only for ONE plain call of the server's own script whose
+  arguments are the label on the line (`orders.plain_wrapper_call`; the
+  tick passes the script's absolute path). Every other line — typed by
+  hand, behind a `cd … &&`, piped, a same-named file in the clone — is kept
+  and shown to the evaluator with what the shell was given. A script and
+  not a shell idiom because the workspace guard counts any `>`, `2>&1`
+  included, as a write.
 - **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
   run, collects commits every 10 minutes, writes each open request's check
   note in words, re-wakes a PM whose owner message went unanswered (3 tries),
@@ -149,9 +156,9 @@ three roles only a worker's clone gets the project's `delivery.env_files`.
 - A review wake is a system wake: it obeys the Claude pause, the queue-depth guard, the per-desk daily cap and the weekly overhead budget, and at most one `pm` job per desk is queued.
 - **Deploys follow each project's own rule** (owner, 2026-12-03). A `deploy-director` order is opened only when `actions.deploy_autonomy(desk)` is `gated-auto` (read from the project's manifest; `server` counts as gated-auto). `human-approval`, `manual-only` and an unreadable manifest (`unknown`) refuse the order and raise ONE owner action per request (`source_ref = desk:deploy:<request id>`), parking the request on the owner. This check is the only thing between an order and such a project's production: the runner's own deploy gate classifies a Desk job as human-triggered (spec §12).
 - **Approve is the owner's.** `item_action(…, "approve")` exists for exactly two cards — a spend question (`approve_spend`) and a deploy question (`approve_deploy`, which enqueues `deploy-director` with `created_by="web"`, the owner's own job). No desk tool approves anything.
-- A deploy order has no evaluator. It passes only when its director job ended ok AND enqueued a child job (`store.has_child_job`): DISPATCHED, not deployed — the redeploy itself is that child. A director that stopped at its preflight fails the order with what it said. The manager checks the redeploy job before saying something is live.
+- A deploy order has no evaluator. It passes when its director job DISPATCHED a deploy (`store.dispatched_deploy`): a child job created through the dispatch tool whose kind is a deploy executor (`orders.is_deploy_executor`: `server-deploy`, `*-redeploy`). Dispatched, not deployed — the redeploy itself is that child. Other children do not count: the runner gives any finished job a `_writeback` child when its checkout was dirty, and a director dispatches its own verify run. Once a deploy is dispatched the order passes however the director's session ended (a second director would dispatch it again). A director that dispatched nothing fails the order with what it said. The manager checks the redeploy job before saying something is live.
 - **`desk.yml` can only tighten a deploy rule.** `orders.approval: owner` makes `actions.deploy_autonomy` answer `human-approval` without reading the project's manifest (a worker can edit that file). content-forge has it.
-- **`desk:` is the Desk's own `source_ref` prefix.** `upsert_item` / `update_item` refuse to write one and refuse to change a card that has one; only the tick and the owner's actions touch those cards. Cancelling or closing a request dismisses its open spend and deploy cards (`actions.close_approval_cards`).
+- **`desk:` is the Desk's own `source_ref` prefix.** `upsert_item` / `update_item` refuse to write one and refuse to change a card that has one; only the tick and the owner's actions touch those cards. The owner's Cancel dismisses a request's open spend and deploy cards at once (`actions.close_approval_cards`), and the tick dismisses any such card whose request is no longer open or no longer exists, however it ended (`tick._close_stale_approvals`). A delivered request keeps its card. The app's "Stop this request" is therefore ONE call (cancel on the request).
 - A deploy job's description is the target from `desk.yml` and an id — nothing a manager or the owner typed (the director reads its target from the start of its description).
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
 - The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).

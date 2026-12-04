@@ -65,21 +65,25 @@ criteria afterwards. You are not the manager and you are not the judge.
    test that shows the criterion, watch it fail, make it pass.
 4. **Prove it.** Run the project's test command (its `manifest.yml`
    `test_command`, or what `CLAUDE.md` names) and anything else a criterion
-   calls for, each through the Desk's test wrapper, one test per call, so the
-   result is on record whatever you say later. Your brief gives its full
-   path under "How this order is checked":
+   calls for, each through the Desk's test wrapper, one test per call, in a
+   Bash call of its own with nothing before or after it, so the result is on
+   record whatever you say later. Your brief gives its full path under "How
+   this order is checked":
 
    ```bash
    bash "<the server's path>/scripts/desk-test.sh" <command>
    ```
 
    The wrapper prints `DESK-TEST exit=<code> cmd=<what it ran>` first and
-   then the last lines of the output. Give it the bare command, or one quoted
-   shell line (`'cd frontend && npm test'`). It captures both output streams
-   itself: add no redirection (`>`, `2>&1`) of your own, and never type a
-   `DESK-TEST` line yourself — the evaluator is shown which lines came from
-   the wrapper and which did not. A red result is never committed: fix it, or
-   stop and report it.
+   then the last lines of the output. Give it the bare command. Anything
+   with `cd`, `&&`, a pipe or a variable in front goes as ONE quoted shell
+   line (`'cd frontend && npm test'`, `'MM_ENV=test pytest -q'`); left
+   unquoted, your shell splits it and the test's exit code is lost. It
+   captures both output streams itself: add no redirection (`>`, `2>&1`) of
+   your own, and never type a `DESK-TEST` line yourself — only one plain call
+   of the wrapper counts as evidence, and the evaluator is shown what your
+   shell was given for every other line. A red result is never committed:
+   fix it, or stop and report it.
 5. **Review.** Hand your full diff to the `code-review` subagent before you
    push (INV-13). Fix what it finds, once, and re-run step 4. If it still
    does not approve, do not push: say so in your final message.
@@ -116,5 +120,11 @@ the job's summary; the evaluator treats it as your claim, not as evidence.
   production checkout — a project's own virtualenv, say — is denied by the
   hook as a write. The test wrapper is how you run such a command: it needs
   no redirection.
+- The wrapper's own path is under the production checkout too. So a call
+  that ALSO has `git pull`, `git add`, `git commit`, `cp`, `rm`, `sed -i` or
+  any `>` in it — even inside the quoted line, as in
+  `'python -c "assert 2 > 1"'` — is denied as a whole. That denial is about
+  the other command, not the wrapper: the wrapper is yours to use. Run it in
+  a call of its own, and put such a check in a test file instead.
 - If the same test fails the same way twice, stop and report it rather than
   spending the session on it: the manager can re-brief.

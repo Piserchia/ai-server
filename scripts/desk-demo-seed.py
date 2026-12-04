@@ -265,6 +265,21 @@ async def _seed() -> None:
         "unblocks": "that request going live", "question": "Deploy pickem now?",
         "effort": "1 min", "severity": "normal", "source": "pm",
         "source_ref": f"desk:deploy:{chart.id}", "parent_id": chart.id}, created_by="pm:Gus")
+    costly = await store.create_item("pickem", "request", {
+        "title": "Rebuild the picks import", "status": "needs_owner", "blocked_on": "owner",
+        "blocked_reason": "it has cost $26.40 list-equivalent so far; waiting for you to say "
+                          "whether to continue",
+        "body": "The import breaks when a week has a bye.", "source": "owner"},
+        created_by="pm:Gus")
+    await store.create_item("pickem", "owner_action", {
+        "title": "This request has cost $26.40 list-equivalent so far — continue?",
+        "why": "“Rebuild the picks import” has used $26.40 of worker sessions at list prices "
+               "— an estimate of subscription use, never a bill — which is past its $25.00 "
+               "limit.",
+        "unblocks": "the rest of that request's work orders",
+        "question": "Keep building it, or stop here?",
+        "effort": "1 min", "severity": "normal", "source": "tick",
+        "source_ref": f"desk:spend:{costly.id}", "parent_id": costly.id}, created_by="tick")
     earlier = await store.create_item("pickem", "request", {
         "title": "Show the tiebreaker on the standings page", "status": "delivered",
         "body": "Show who wins a tie.", "source": "owner"}, created_by="pm:Gus")

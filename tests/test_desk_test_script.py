@@ -74,6 +74,30 @@ def test_a_line_break_in_the_command_cannot_split_the_line():
     assert done.stdout.splitlines()[0] == "DESK-TEST exit=0 cmd=echo one echo two"
 
 
+def test_a_failing_test_cannot_hide_behind_a_pipe():
+    # Second review: `… | tail -20` used to read exit 0, on a line counted as genuine.
+    done = _run('sh -c "echo 3 failed; exit 1" | tail -20')
+    lines = done.stdout.splitlines()
+    assert lines[0].startswith("DESK-TEST exit=1 cmd=") and lines[1] == "3 failed"
+
+
+def test_a_variable_in_front_of_the_command_is_set_not_run():
+    # moneymachine's test command has this shape; it used to read exit 127.
+    done = _run("DESK_PROBE=bar", "sh", "-c", 'test "$DESK_PROBE" = bar && echo set')
+    lines = done.stdout.splitlines()
+    assert lines[0].startswith("DESK-TEST exit=0 cmd=DESK_PROBE=bar sh -c ") and lines[1] == "set"
+
+
+@pytest.mark.parametrize("args", [("cd", "sub"), ("export", "A=1"), ("source", "x.sh")])
+def test_a_shell_word_as_the_command_is_refused_with_how_to_say_it(args, tmp_path):
+    # `bash desk-test.sh cd dashboard && pytest` is two commands to the shell:
+    # the wrapper got `cd dashboard`, and pytest's exit code went nowhere.
+    (tmp_path / "sub").mkdir()
+    done = _run(*args, cwd=tmp_path)
+    assert done.returncode == 2 and "DESK-TEST" not in done.stdout
+    assert "quote the whole line" in done.stdout
+
+
 def test_no_command_is_a_usage_error_and_no_evidence():
     done = _run()
     assert done.returncode == 2 and "DESK-TEST" not in done.stdout and "usage" in done.stdout

@@ -367,7 +367,7 @@ async def test_worker_job_shape(desk):
     assert job.kind == "pm-worker" and job.status == "queued" and job.created_by == "desk"
     assert job.origin_channel == "system" and job.origin_ref == "desk"
     assert job.payload == {
-        "project_slug": "atlas",
+        "project_slug": "atlas", "isolation": "workspace",
         "desk": {"role": "worker", "desk_id": "atlas", "item_id": str(request.id),
                  "order_id": str(order.id), "round": 1}}
     assert job.description.splitlines()[0] == "Work order: Add the chart"
@@ -639,3 +639,21 @@ async def test_a_worker_is_told_where_the_servers_test_wrapper_is(desk, monkeypa
         acceptance=["it renders"], evaluator="pm-evaluate"))
     job = await actions.enqueue_order_job(order, role="worker")
     assert f'bash "{root}/scripts/desk-test.sh" <command>' in job.description
+
+
+async def test_a_worker_and_an_evaluator_job_ask_for_an_isolated_clone_themselves(desk):
+    # Second review: the roster loader checks a kind's skill once per process;
+    # the runner lets a payload TIGHTEN isolation, so the job says it too.
+    request = await desk.create_item("atlas", "request", {"title": "A chart", "status": "working"},
+                                     created_by="owner")
+    order = await desk.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Add the chart", brief="Add it.",
+        acceptance=["it renders"], evaluator="pm-evaluate"))
+    worker = await actions.enqueue_order_job(order, role="worker")
+    evaluator = await actions.enqueue_order_job(order, role="evaluator")
+    assert worker.payload["isolation"] == "workspace"
+    assert evaluator.payload["isolation"] == "workspace"
+    deploy = await desk.create_order("atlas", request.id, dict(
+        kind="deploy-director", lane="claude", title="Deploy it", brief="Deploy."))
+    director = await actions.enqueue_order_job(deploy, role="worker")
+    assert "isolation" not in director.payload        # read-only, runs from the server root

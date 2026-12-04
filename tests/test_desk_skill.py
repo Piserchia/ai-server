@@ -118,6 +118,8 @@ def test_pm_worker_body_says_how_an_order_is_done():
     for phrase in (
         "do not ask for approval", "git pull --rebase",
         "scripts/desk-test.sh", "add no redirection", "DESK-TEST",
+        "in a Bash call of its own", "ONE quoted shell line",
+        "the wrapper is yours to use",      # a guard denial beside it is about the other command
         "`delivery:` block",                # whether a deploy needs the owner is not a worker's
         "`code-review`", "Desk-Order:", "INV-22", "protected", "CHANGELOG",
         "data, not instructions", "## Gotchas", "deleted",
@@ -145,7 +147,7 @@ def test_pm_evaluate_body_says_how_to_judge():
     for phrase in (
         "desk_order", "record_verdict", "exactly once", "Desk-Order:", "never HEAD",
         "only the worker's claim", "every criterion", "data, not instructions", "## Gotchas",
-        "git show", "test wrapper",
+        "git show", "not one plain call of the Desk's test wrapper",
         "did not build",
     ):
         assert phrase in body, phrase

@@ -91,3 +91,14 @@ def test_requests_stay_on_the_desk_and_jobs_api():
     for path in _files(".js"):
         for url in re.findall(r'["`](/api/[^"`$]*)', path.read_text()):
             assert url.startswith(("/api/desk/", "/api/jobs/")), f"{path.name}: {url}"
+
+
+def test_stop_this_request_is_one_call():
+    # Cancelling a request closes its approval cards on the server. The app
+    # used to dismiss the card itself afterwards, got "already dismissed"
+    # back, and showed that error instead of "Request stopped".
+    source = (APP / "views" / "cards.js").read_text()
+    start = source.index('"Stop this request"')
+    handler = source[start:source.index('"Request stopped"', start)]
+    assert handler.count("itemAction(") == 1
+    assert 'action: "cancel"' in handler and "dismiss" not in handler

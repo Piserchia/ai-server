@@ -24,7 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from src.db import async_session
-from src.desk import rules
+from src.desk import orders, rules
 from src.models import (
     DeskCommit,
     DeskDelivery,
@@ -596,13 +596,17 @@ async def worker_jobs_since(desk_id: str, since: datetime) -> int:
 
 
 @_ledger
-async def has_child_job(job_id: Any) -> bool:
-    """Did this job enqueue another (through the dispatch tool)? A deploy
-    director that stopped at its preflight has none."""
+async def dispatched_deploy(job_id: Any) -> bool:
+    """Did this (deploy director) job dispatch an actual deploy: a child it
+    enqueued through the dispatch tool whose kind is a deploy executor
+    (`orders.is_deploy_executor`)? Not every child is one — the runner itself
+    gives a finished job a `_writeback` child whenever its checkout was dirty,
+    and a director also dispatches its own verify run."""
     async with async_session() as s:
-        found = (await s.execute(
-            select(Job.id).where(Job.parent_job_id == _uuid(job_id)).limit(1))).first()
-    return found is not None
+        kinds = (await s.execute(
+            select(Job.kind).where(Job.parent_job_id == _uuid(job_id),
+                                   Job.created_by == "dispatch-mcp"))).scalars().all()
+    return any(orders.is_deploy_executor(kind) for kind in kinds)
 
 
 @_ledger

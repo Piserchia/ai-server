@@ -44,12 +44,12 @@ work that does not do what was asked, the owner finds out by using it.
   (`git show <sha>`), a command you ran and its output, or a read-only probe
   of the live system when the work is already deployed.
 - **Evidence, not claims.** A `DESK-TEST` line in the order's record that
-  came from the Desk's test wrapper carries the real exit code and the
-  command that really ran: evidence. A line marked "not run through the
-  Desk's test wrapper" was produced some other way and is only the worker's
-  claim; the record shows what its shell was given, so judge that. The
-  worker's summary is a claim too: check it, do not quote it. A criterion
-  you could not check is not met.
+  came from one plain call of the Desk's test wrapper carries the exit code
+  of the command named on it, written by the wrapper: evidence. A line
+  marked "not one plain call of the Desk's test wrapper" came about some
+  other way and is only the worker's claim; the record shows what its shell
+  was given, so judge that. The worker's summary is a claim too: check it,
+  do not quote it. A criterion you could not check is not met.
 - **The ask, not the style.** Code style and structure were reviewed before
   the push. You answer one question: does this do what the owner asked, as
   the criteria spell it out? Also fail work that does what was asked and

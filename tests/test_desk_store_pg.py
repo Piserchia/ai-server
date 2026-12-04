@@ -507,10 +507,19 @@ async def test_phase_2_review_fixes_in_sql(pg_ledger):
 
     parent = await _job(pg_ledger, kind="deploy-director", payload=payload("worker"))
     lonely = await _job(pg_ledger, kind="deploy-director", payload=payload("worker"))
-    await _job(pg_ledger, kind="project-redeploy", created_by="dispatch-mcp",
+    await _job(pg_ledger, kind="project_redeploy", created_by="dispatch-mcp",
                payload={"project_slug": "atlas"}, parent_job_id=parent.id)
-    assert await store.has_child_job(parent.id) is True
-    assert await store.has_child_job(lonely.id) is False
+    # Children that are NOT a dispatched deploy: the runner's own clean-up job
+    # (enqueued whenever the director's checkout was dirty), the director's
+    # verify run, and a deploy somebody else's hand created.
+    await _job(pg_ledger, kind="_writeback", created_by="writeback:ba8e3846",
+               payload={}, parent_job_id=lonely.id)
+    await _job(pg_ledger, kind="deploy-director", created_by="dispatch-mcp",
+               payload={}, parent_job_id=lonely.id)
+    await _job(pg_ledger, kind="server-deploy", created_by="escalation:1725e104",
+               payload={}, parent_job_id=lonely.id)
+    assert await store.dispatched_deploy(parent.id) is True
+    assert await store.dispatched_deploy(lonely.id) is False
     # a worker row cancelled before it ever started is not a job the desk ran
     await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="cancelled")
     await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="cancelled",

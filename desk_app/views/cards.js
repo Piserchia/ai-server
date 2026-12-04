@@ -100,11 +100,11 @@ function slipDetail(card, state, ctx) {
       state.expanded.delete(card.id);
     }, approval.done));
     if (card.parent_id) {
-      // Saying no means stopping the request, which also stops its orders.
+      // Saying no means stopping the request. The server stops its orders and
+      // closes this card with it: one call, nothing to dismiss afterwards.
       stop = el("button", { class: "btn btn-quiet", type: "button" }, "Stop this request");
       stop.addEventListener("click", () => act(stop, async () => {
         await itemAction(ctx, card.parent_id, { action: "cancel" });
-        await itemAction(ctx, card.id, { action: "dismiss" });
         state.expanded.delete(card.id);
       }, "Request stopped"));
     }

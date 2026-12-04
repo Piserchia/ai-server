@@ -108,6 +108,30 @@ _DEPLOY_KIND = "deploy-director"
 _APPROVALS = ("manifest", "owner")
 
 
+def _check_kinds(kinds: tuple[str, ...], desk_id: str, skills_dir: Path | None) -> None:
+    """Refuse a kind that may never be ordered, has no skill, has a skill file
+    that cannot be read, or does not run in an isolated clone."""
+    for kind in kinds:
+        if orders.is_forbidden_kind(kind):
+            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` may not be ordered from the Desk")
+        if kind in orders.NO_EVALUATOR_KINDS:
+            continue                    # the deploy director: read-only, runs no brief
+        try:
+            skill = skills_registry.load(kind, skills_dir)
+        except skills_registry.SkillFrontmatterError as exc:
+            # Kept a DeskConfigError so every Desk surface can say it in a
+            # sentence instead of answering a bare 500.
+            raise DeskConfigError(
+                f"desk `{desk_id}`: the skill file of `{kind}` cannot be read: {exc}") from exc
+        if skill is None:
+            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` is listed but there is no skill "
+                                  f"of that name")
+        if skill.isolation != "workspace":
+            raise DeskConfigError(
+                f"desk `{desk_id}`: `{kind}` cannot be ordered: it does not run in an isolated "
+                f"clone (isolation: {skill.isolation or 'none'})")
+
+
 def _orders(value: Any, desk_id: str, has_project: bool,
             skills_dir: Path | None = None) -> tuple[tuple[str, ...], str | None, str]:
     """A desk's `orders:` block → (kinds, deploy target, deploy approval). No
@@ -118,7 +142,9 @@ def _orders(value: Any, desk_id: str, has_project: bool,
     clone — a manager's free-text brief must never start a session with no
     clone and no guard hooks."""
     if value is None:
-        return ((orders.DEFAULT_KIND,) if has_project else ()), None, "manifest"
+        kinds = (orders.DEFAULT_KIND,) if has_project else ()
+        _check_kinds(kinds, desk_id, skills_dir)     # the default is checked like any other
+        return kinds, None, "manifest"
     if not isinstance(value, dict):
         raise DeskConfigError(f"desk `{desk_id}`: `orders` must be a mapping")
     unknown = sorted(set(value) - _ORDER_KEYS)
@@ -128,19 +154,7 @@ def _orders(value: Any, desk_id: str, has_project: bool,
     if raw_kinds is not None and not isinstance(raw_kinds, list):
         raise DeskConfigError(f"desk `{desk_id}`: `orders.kinds` must be a list of skill names")
     kinds = tuple(orders.normalize_kind(k) for k in _strs(raw_kinds, desk_id, "orders.kinds"))
-    for kind in kinds:
-        if orders.is_forbidden_kind(kind):
-            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` may not be ordered from the Desk")
-        if kind in orders.NO_EVALUATOR_KINDS:
-            continue                    # the deploy director: read-only, runs no brief
-        skill = skills_registry.load(kind, skills_dir)
-        if skill is None:
-            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` is listed but there is no skill "
-                                  f"of that name")
-        if skill.isolation != "workspace":
-            raise DeskConfigError(
-                f"desk `{desk_id}`: `{kind}` cannot be ordered: it does not run in an isolated "
-                f"clone (isolation: {skill.isolation or 'none'})")
+    _check_kinds(kinds, desk_id, skills_dir)
     approval = str(value.get("approval") or "manifest").strip()
     if approval not in _APPROVALS:
         raise DeskConfigError(

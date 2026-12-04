@@ -13,7 +13,7 @@ import pytest
 
 from src.config import settings
 from src.db import QUEUE_JOBS
-from src.desk import actions, tick
+from src.desk import actions, orders, tick
 from src.desk.config import load_desks
 from src.desk.store import LedgerUnavailable
 from src.desk.tick import TickState
@@ -390,10 +390,13 @@ async def test_a_failing_alert_step_does_not_stop_the_tick(world, monkeypatch, c
 
 ORDER_BRIEF = ("Goal: add a weekly chart to the standings page. Context: the page is "
                "app/web/standings.py. Constraints: no new dependency.")
+# The tick compares a test call against the SERVER's wrapper, path and all.
+WRAPPER = str(Path(settings.server_root) / orders.TEST_WRAPPER)
+
 TEST_RUN = [
     {"kind": "workspace_created", "base_sha": "abc1234"},
     {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1",
-     "input": {"command": 'bash "/srv/ai-server/scripts/desk-test.sh" pytest -q'}},
+     "input": {"command": f'bash "{WRAPPER}" pytest -q'}},
     {"kind": "tool_result", "tool_use_id": "t1", "is_error": False,
      "result_preview": "DESK-TEST exit=0 cmd=pytest -q\n412 passed"},
 ]
@@ -479,7 +482,7 @@ async def test_a_finished_worker_starts_the_evaluator_with_the_recorded_evidence
     assert out["orders"]["evaluating"] == 1 and order.status == "evaluating"
     assert order.evidence["tests"] == [{
         "command": "pytest -q", "exit": 0, "tail": "412 passed",
-        "ran": 'bash "/srv/ai-server/scripts/desk-test.sh" pytest -q', "wrapped": True}]
+        "ran": f'bash "{WRAPPER}" pytest -q', "wrapped": True}]
     assert order.evidence["base_sha"] == "abc1234" and order.evidence["review_outcome"] == "LGTM"
     evaluator = _job_of(world, order, "evaluator")
     assert evaluator.kind == "pm-evaluate" and evaluator.payload["desk"]["role"] == "evaluator"
@@ -1090,6 +1093,14 @@ async def test_a_deploy_order_whose_director_dispatched_nothing_fails(world, mon
     director = _job_of(world, order)
     director.result = {"summary": "STOP: the runtime clone has 2 commits not on origin/master"}
     _end(director)
+    # Second review: neither of these children is a dispatched deploy. The
+    # runner enqueues `_writeback` itself whenever a finished job's checkout is
+    # dirty (a director's is production), and a director also dispatches its
+    # own verify run.
+    world.add_job(kind="_writeback", created_by=f"writeback:{str(director.id)[:8]}",
+                  payload={}, parent_job_id=director.id)
+    world.add_job(kind="deploy_director", created_by="dispatch-mcp", payload={},
+                  parent_job_id=director.id)
     await clock.tick()
     assert order.status == "failed" and "did not dispatch" in order.evidence["failed_reason"]
     assert "runtime clone has 2 commits" in order.evidence["failed_reason"]
@@ -1104,6 +1115,108 @@ async def test_a_deploy_order_whose_director_dispatched_nothing_fails(world, mon
     _end(director2)
     await clock.tick()
     assert order2.status == "passed"
+
+
+async def test_a_director_killed_after_dispatching_passes_and_is_not_run_again(world):
+    # A server deploy restarts the runner; the director that dispatched it can
+    # die with it. A second director would dispatch the same deploy again.
+    clock = await _clock(world)
+    _, order = await _ordered(world, kind="deploy-director", title="Deploy the chart",
+                              brief="Deploy.", acceptance=None, evaluator=None)
+    await clock.tick()
+    director = _job_of(world, order)
+    world.add_job(kind="server_deploy", status="running", created_by="dispatch-mcp",
+                  payload={}, parent_job_id=director.id)
+    _end(director, "failed", "error", error="Command failed with exit code 143 (exit code: 143)")
+    await clock.tick()
+    assert order.status == "passed"
+    assert len([e for e in order.job_ids if e["role"] == "worker"]) == 1
+
+
+async def test_a_director_whose_result_is_not_a_mapping_still_fails_cleanly(world):
+    clock = await _clock(world)
+    _, order = await _ordered(world, kind="deploy-director", title="Deploy the chart",
+                              brief="Deploy.", acceptance=None, evaluator=None)
+    await clock.tick()
+    director = _job_of(world, order)
+    director.result = "STOP at preflight"
+    _end(director)
+    out = await clock.tick()
+    assert order.status == "failed" and out["orders"]["failed"] == 1
+
+
+async def test_a_failed_order_takes_its_dependents_with_it_in_the_same_tick(world):
+    # Second review: a tick later, the manager had already been woken for the
+    # first failure and was woken a second time for the cascade.
+    clock = await _clock(world)
+    request, first = await _ordered(world, title="First", max_rounds=1)
+    second = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Second", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate", depends_on=[str(first.id)]))
+    third = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Third", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate", depends_on=[str(second.id)]))
+    _, evaluator = await _to_evaluating(world, clock, first)
+    _verdict(first, "fail", ["Empty chart"])
+    _end(evaluator)
+    out = await clock.tick()
+    assert (first.status, second.status, third.status) == ("failed", "failed", "failed")
+    assert out["orders"]["failed"] == 3
+    for _ in range(3):
+        await clock.tick()
+    assert len(_review_jobs(world)) == 1
+
+
+async def test_an_approval_card_does_not_outlive_its_request(world):
+    # Second review: only the owner's Cancel closed them. A request the
+    # manager closed, the seven-day close and a thumbs-up all left a deploy
+    # card open, with a working Approve button.
+    clock = await _clock(world)
+
+    async def request_with_cards(status):
+        request = await world.create_item("atlas", "request", {
+            "title": f"A {status} request", "status": status}, created_by="owner")
+        cards = [await world.create_item("atlas", "owner_action", {
+            "title": title, "source_ref": f"{prefix}{request.id}", "parent_id": request.id},
+            created_by="tick") for title, prefix in (
+                ("Approve deploying atlas", "desk:deploy:"), ("It has cost $26", "desk:spend:"))]
+        other = await world.create_item("atlas", "owner_action", {
+            "title": "Rotate the keys", "source_ref": f"ctx:{status}", "parent_id": request.id},
+            created_by="pm:Ledger")
+        return request, cards, other
+
+    closed, closed_cards, closed_other = await request_with_cards("closed")
+    delivered, delivered_cards, _ = await request_with_cards("delivered")
+    waiting, waiting_cards, _ = await request_with_cards("needs_owner")
+    orphan = await world.create_item("atlas", "owner_action", {
+        "title": "Approve deploying atlas", "source_ref": f"desk:deploy:{uuid.uuid4()}",
+        "parent_id": uuid.uuid4()}, created_by="tick")
+    out = await clock.tick()
+    assert [c.status for c in closed_cards] == ["dismissed", "dismissed"]
+    assert closed_other.status == "open"                 # not an approval card: the manager's
+    assert orphan.status == "dismissed"                  # its request no longer exists
+    # still the owner's to answer: a delivered request can still be deployed
+    assert [c.status for c in delivered_cards + waiting_cards] == ["open"] * 4
+    assert out["cards_closed"] == 3
+    assert (await clock.tick())["cards_closed"] == 0
+
+
+async def test_a_same_named_script_in_the_workers_clone_is_not_the_servers_wrapper(world):
+    # The tick knows where the server's script is and compares the whole path.
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    await clock.tick()
+    worker = _job_of(world, order)
+    world.audit[str(worker.id)] = [
+        {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1",
+         "input": {"command": "bash /tmp/clone/scripts/desk-test.sh pytest -q"}},
+        {"kind": "tool_result", "tool_use_id": "t1",
+         "result_preview": "DESK-TEST exit=0 cmd=pytest -q\n412 passed"}]
+    _end(worker)
+    await clock.tick()
+    assert order.status == "evaluating"
+    assert [(t["command"], t["wrapped"]) for t in order.evidence["tests"]] == [("pytest -q", False)]
+    assert "not one plain call" in _job_of(world, order, "evaluator").description
 
 
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):

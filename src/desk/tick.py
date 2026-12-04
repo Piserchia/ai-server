@@ -38,6 +38,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from src import audit_log
@@ -336,6 +337,7 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     if advanced is not None:
         summary["orders"] = advanced
     summary["closed"] = await step("close delivered", lambda: _close_delivered(now)) or 0
+    summary["cards_closed"] = await step("approval cards", _close_stale_approvals) or 0
 
     listed = await step("managers", store.list_managers)
     if listed is not None:
@@ -608,7 +610,8 @@ async def _start_evaluator(order: Any, step: orders.Step, worker_job: Any) -> bo
             logger.exception("desk: worker audit log unreadable for order %s",
                              str(order.id)[:8])
             events = []
-        evidence.update(orders.evidence_from_audit(events))
+        evidence.update(orders.evidence_from_audit(
+            events, wrapper=str(Path(settings.server_root) / orders.TEST_WRAPPER)))
         evidence["review_outcome"] = getattr(worker_job, "review_outcome", None)
         evidence.pop("held", None)
     fields: dict[str, Any] = {"status": "evaluating"}
@@ -637,8 +640,9 @@ async def _finish_order(order: Any, step: orders.Step, now: datetime) -> bool:
         reason = step.reason
         if order.kind in orders.NO_EVALUATOR_KINDS:
             director = jobs.get(order.job_id) if order.job_id else None
-            said = rules.clip(" ".join(str(((getattr(director, "result", None) or {})
-                                            .get("summary")) or "").split()), 300)
+            result = getattr(director, "result", None)
+            summary = result.get("summary") if isinstance(result, dict) else result
+            said = rules.clip(" ".join(str(summary or "").split()), 300)
             if said:
                 reason = f"{reason}: {said}"
         evidence["failed_reason"] = reason
@@ -692,8 +696,11 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
             worker_job = jobs.get(order.job_id) if order.job_id else None
             dispatched = False
             if (order.kind in orders.NO_EVALUATOR_KINDS and order.status == "running"
-                    and worker_job is not None and worker_job.status == "completed"):
-                dispatched = await store.has_child_job(worker_job.id)
+                    and worker_job is not None
+                    and worker_job.status in ("completed", "failed")):
+                # However the director's session ended: a deploy it dispatched
+                # went out, and a second director would dispatch it again.
+                dispatched = await store.dispatched_deploy(worker_job.id)
             eval_job = jobs.get(order.eval_job_id) if order.eval_job_id else None
             if order.status == "evaluating" and orders.current_verdict(order) is None \
                     and (eval_job is None or eval_job.status not in ("queued", "running")):
@@ -729,7 +736,12 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                     out["evaluating"] += 1
             elif step.action in ("pass", "fail"):
                 if await _finish_order(order, step, now):
-                    out["passed" if step.action == "pass" else "failed"] += 1
+                    ended = "passed" if step.action == "pass" else "failed"
+                    out[ended] += 1
+                    # Seen by the orders after this one in the SAME tick: what
+                    # depends on a failed order fails with it now, so the
+                    # manager is woken once for the lot, not once per link.
+                    status_of[str(order.id)] = ended
         # When every order of a request has passed, the manager checks it as a whole.
         live = [o for o in await store.list_orders(item_id=item_id) if o.status != "cancelled"]
         if live and all(o.status == "passed" for o in live):
@@ -744,6 +756,26 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
 def order_desk_gone(group: list[Any], desks: dict[str, Any]) -> bool:
     """An order whose desk is no longer in desk.yml has nobody to answer for it."""
     return any(order.desk_id not in desks for order in group)
+
+
+async def _close_stale_approvals() -> int:
+    """Dismiss a "go on spending?" / "deploy this?" card whose request is no
+    longer open or no longer exists: a request the manager closed, one closed
+    after seven days or by a thumbs-up, one cancelled. There is nothing left
+    to approve, and Approve is the only button such a card has. One place,
+    whichever way the request ended. A DELIVERED request keeps its card: the
+    owner may still want that deploy."""
+    closed = 0
+    for card in await store.list_items(kinds=["owner_action"], open_only=True, limit=500):
+        if card.parent_id is None or not rules.is_approval_source(card.source_ref):
+            continue
+        request = await store.get_item(card.parent_id)
+        if request is None or not rules.is_open(request.status):
+            await store.update_item(card.id, {"status": "dismissed"})
+            await store.log_event(card.desk_id, "tick", "approval_card_closed", item_id=card.id,
+                                  data={"request": str(card.parent_id)})
+            closed += 1
+    return closed
 
 
 async def _close_delivered(now: datetime) -> int:
@@ -800,7 +832,7 @@ async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickStat
 
 
 _LOG_KEYS = ("hired", "seeded", "rewoken", "gave_up", "standups", "held", "alerts", "closed",
-             "reviews", "review_held", "paused")
+             "cards_closed", "reviews", "review_held", "paused")
 
 
 def busy(summary: dict[str, Any]) -> bool:

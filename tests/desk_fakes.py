@@ -385,10 +385,12 @@ class FakeStore:
                    and self._role(j) == "worker" and self._desk_of(j) == desk_id
                    and not (j.status == "cancelled" and getattr(j, "started_at", None) is None))
 
-    async def has_child_job(self, job_id) -> bool:
+    async def dispatched_deploy(self, job_id) -> bool:
         self._check()
+        from src.desk import orders
         key = _uuid(job_id)
-        return any(getattr(j, "parent_job_id", None) == key for j in self.jobs)
+        return any(getattr(j, "parent_job_id", None) == key and j.created_by == "dispatch-mcp"
+                   and orders.is_deploy_executor(j.kind) for j in self.jobs)
 
     async def worker_spend_usd(self, item_id) -> float:
         self._check()

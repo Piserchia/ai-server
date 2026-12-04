@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, milestone 1: the reviewer's second look
+
+**Agent task**: Project Desk phase 2, plan task 12 — the reviewer re-checked the fix pass (`5e8a16e..6eb19ac`) and answered "NOT YET": two must-fixes, both in code that pass had added.
+**Files changed**: `src/desk/store.py` (`dispatched_deploy` replaces `has_child_job`), `src/desk/orders.py` (`is_deploy_executor`; `next_step` passes a deploy order once a deploy is dispatched, however the director ended; `plain_wrapper_call`, `evidence_from_audit(events, wrapper=)`), `src/desk/tick.py` (asks about a failed director too; same-tick cascade; `_close_stale_approvals` and the `cards_closed` summary key; a non-mapping job result), `src/desk/config.py` (`_check_kinds`: the default kind is checked, a corrupt skill file is a `DeskConfigError`), `src/desk/actions.py` (`payload.isolation = "workspace"` on worker and evaluator jobs), `desk_app/views/cards.js` ("Stop this request" is one call), `scripts/desk-test.sh` (`pipefail` for a shell line, `VAR=value` in front, a bare shell word refused), the worker and evaluator skills, `scripts/desk-demo-seed.py` + `scripts/desk-drive.mjs` (a spend question; the driver clicks Stop), tests.
+**Why**: (1) "the director's job has a child" was true of the runner's own `_writeback` clean-up job and of the director's verify run, so a deploy order could still pass with nothing dispatched; on production 2 of the last 21 director jobs had such a child. (2) the server now closes approval cards with their request, and the app dismissed the card a second time and showed the 400 as an error.
+**Side effects**: a deploy order whose director died AFTER dispatching now passes instead of starting a second director. Approval cards of a request that is closed or gone are dismissed by the tick within a minute (event `approval_card_closed`). A `DESK-TEST` line counts as evidence only from one plain call of the server's own script.
+**Gotchas discovered**: any finished job can have a `_writeback` child (`runner.main._verify_writeback`, `created_by = writeback:<id>`); "has a child job" never means "dispatched something". The wrapper's own path is under the production checkout, so the workspace guard denies a call that also contains `git …`, `cp`, `rm` or any `>`, even inside the quoted line.
+
 ## 2026-12-04 — Phase 2, milestone 1: the review's fixes
 
 **Agent task**: Project Desk phase 2, plan task 12 — the one fix pass after the whole-branch review ("LGTM with fixes": F1–F4 must fix, F5 fix or accept).
