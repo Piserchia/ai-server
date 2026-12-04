@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 RENDER_LIMIT = 24_000            # characters of JSON a tool result may carry
 BRIEF_MAX = 4000
-PM_ITEM_KINDS = ("request", "workstream", "owner_action")   # proposals: Phase 3
+PM_ITEM_KINDS = ("request", "workstream", "owner_action", "proposal")
 _COMMITS_MAX_DAYS, _COMMITS_MAX = 45, 100
 _JOBS_MAX_DAYS, _JOBS_MAX = 30, 50
 
@@ -248,6 +248,11 @@ async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
                                "delivered_at": _iso(d.delivered_at),
                                "dedupe_key": d.dedupe_key} for d in deliveries],
         "lessons": [],
+        "suggestions": {
+            "cap": rules.MAX_OPEN_PROPOSALS,
+            "open": [{"id": str(i.id), "title": i.title,
+                      "age": rules.humanize_age(i.created_at, now)}
+                     for i in items if i.kind == "proposal"]},
         "orders_enabled": bool(settings.desk_orders_enabled),
         "order_kinds": list(desk.order_kinds),
         "orders": [{"id": str(o.id), "request": str(o.item_id), "title": o.title,
@@ -364,13 +369,20 @@ def _clean_fields(args: dict[str, Any]) -> dict[str, Any]:
 async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     kind = str(args.get("kind") or "")
-    if kind == "proposal":
-        raise ToolRefused("proposals arrive in a later phase; record work in flight as a "
-                          "workstream and things only the owner can do as an owner_action")
     if kind not in PM_ITEM_KINDS:
         raise ToolRefused(f"kind `{kind}` is not one of {', '.join(PM_ITEM_KINDS)}")
     fields = _clean_fields(args)
     fields["source"] = "pm"
+
+    if kind == "proposal":
+        # A suggestion offers work THIS desk would do itself, for the owner's
+        # Approve or Dismiss.
+        if not settings.desk_orders_enabled or not _desk(ctx).order_kinds:
+            raise ToolRefused(
+                "this desk cannot order work, so it has nothing to suggest: raise what "
+                "only the owner can do as an owner_action")
+        if fields.get("status") not in (None, "open"):
+            raise ToolRefused(_PROPOSAL_STATUS)
 
     if kind == "request":
         # A request records something the OWNER asked for, in their words.
@@ -406,6 +418,14 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     errors = rules.validate_item(kind, fields)
     if errors:
         raise ToolRefused("; ".join(errors))
+    if kind == "proposal":
+        already = await store.list_items(desk_id=ctx.desk_id, kinds=["proposal"],
+                                         open_only=True, limit=50)
+        if len(already) >= rules.MAX_OPEN_PROPOSALS:
+            raise ToolRefused(
+                "three suggestions are already open on this desk, which is the most the "
+                "owner is shown at once: wait for an answer, or withdraw one "
+                "(update_item status=dismissed with evidence)")
     created_by = f"pm:{ctx.manager_name}"
     if fields.get("source_ref"):
         item, created = await store.upsert_item_by_source(
@@ -473,6 +493,29 @@ async def _update_existing(ctx: ToolContext, existing: Any, kind: str,
     return out
 
 
+_PROPOSAL_STATUS = (
+    "only the owner approves a suggestion; you may reword it while it is open, or "
+    "withdraw it (status=dismissed with evidence)")
+_PROPOSAL_CLOSED = (
+    "that suggestion is closed; raise a new one if something has changed since")
+
+
+def _check_proposal_change(item: Any, fields: dict[str, Any], evidence: str | None) -> None:
+    """What a manager may do to its own suggestion: reword it while open, or
+    withdraw it saying why. Approve is the owner's, and a closed one stays
+    closed."""
+    if item.kind != "proposal":
+        return
+    if not rules.is_open(item.status):
+        raise ToolRefused(_PROPOSAL_CLOSED)
+    status = fields.get("status")
+    if status == "approved":
+        raise ToolRefused(_PROPOSAL_STATUS)
+    if status == "dismissed" and not evidence:
+        raise ToolRefused("withdrawing a suggestion needs evidence: pass evidence=<why it "
+                          "is no longer worth doing>")
+
+
 _EVIDENCE_NEEDED = (
     "closing an owner action needs evidence: pass evidence=<what you checked that shows "
     "the owner no longer has to do this>")
@@ -500,6 +543,7 @@ async def update_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     evidence = rules.clip(str(args.get("evidence") or ""), 1000)
     if _closing(item, fields) and item.kind == "owner_action" and not evidence:
         raise ToolRefused(_EVIDENCE_NEEDED)
+    _check_proposal_change(item, fields, evidence)
 
     updated = await store.update_item(item.id, fields, touch_as_of=verified)
     data: dict[str, Any] = {"changed": sorted(fields), "verified": verified}
@@ -949,7 +993,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "be unique per card — use `path#anchor` when one file holds several). kind: "
         "request (needs from_message — the owner's message it records), workstream (work "
         "in flight you found), owner_action (only the owner can do it: needs why, "
-        "unblocks, steps or question, effort and source_ref).",
+        "unblocks, steps or question, effort and source_ref), proposal (a SUGGESTION: "
+        "work this desk would do itself if the owner approves — needs why, plan and "
+        "effort; no steps, no question; at most three open).",
         _schema({"kind": {"type": "string", "enum": list(PM_ITEM_KINDS)},
                  "evidence": {"type": "string",
                               "description": "what you checked (required when this "

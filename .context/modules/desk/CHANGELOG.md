@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions, task A2: a manager can suggest work
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A2.
+**Files changed**: `src/desk/tools.py` (`PM_ITEM_KINDS` gains `proposal`; `upsert_item` refuses a suggestion on a desk that cannot order work, a status other than open, and a fourth open one; `_check_proposal_change` — reword while open, withdraw with evidence, never approve, a closed one stays closed; `desk_brief.suggestions`; the tool's description), `tests/test_desk_tools.py`.
+**Why**: the owner's decision of 2026-12-04: managers propose what they can do themselves; the owner approves.
+**Side effects**: a manager's brief has one more key, `suggestions` (`open`, `cap`). The managers are not told to use the new kind until task A5's skill change, and the owner cannot approve one until task A3.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Suggestions, task A1: rules for suggestion cards
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A1.

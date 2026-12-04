@@ -144,7 +144,7 @@ async def test_brief_shape(ledger):
                              created_by="pm")
     brief = await tools.desk_brief(_ctx(ledger, mode="standup"), {})
     assert set(brief) == {"you", "today", "desk", "brief", "unanswered", "needs_you",
-                          "working", "blocked", "recent_deliveries", "lessons",
+                          "working", "blocked", "recent_deliveries", "lessons", "suggestions",
                           "orders_enabled", "order_kinds", "orders", "triggers", "budget"}
     assert brief["you"] == {"name": "Ledger", "voice": "Dry. Numbers first.", "generation": 1,
                             "desk": "Atlas", "mode": "standup"}
@@ -402,7 +402,7 @@ async def test_tools_clip_and_validate(ledger):
         await tools.upsert_item(ctx, {"kind": "owner_action", "title": "Rotate keys"})
     with pytest.raises(ToolRefused, match="status `shipping` is not allowed"):
         await tools.upsert_item(ctx, {"kind": "workstream", "title": "x", "status": "shipping"})
-    with pytest.raises(ToolRefused, match="later phase"):
+    with pytest.raises(ToolRefused, match="why it matters"):          # a suggestion needs more
         await tools.upsert_item(ctx, {"kind": "proposal", "title": "x"})
     assert len(ledger.items) == 1
 
@@ -1172,3 +1172,84 @@ def test_a_named_model_must_be_an_enabled_anthropic_one(monkeypatch):
     monkeypatch.setattr(tools.models_registry, "resolve_enabled",
                         lambda raw: NS(provider="anthropic", model_id="claude-opus-5"))
     assert tools._order_model("claude-opus-5") == "claude-opus-5" and tools._order_model("") is None
+
+
+# ── suggestion cards (plan 2026-12-04, task A2) ─────────────────────────────
+
+SUGGESTION = {
+    "kind": "proposal", "title": "Redeploy Atlas onto the code already on master",
+    "why": "Production still serves October's code; the momentum tests are red there.",
+    "plan": ["Open one deploy order for atlas", "Check the two health gates afterwards"],
+    "effort": "one deploy, about ten minutes"}
+
+
+def _proposals(ledger, desk_id="atlas"):
+    return [i for i in ledger.items if i.kind == "proposal" and i.desk_id == desk_id]
+
+
+async def test_a_manager_can_suggest_work(ledger):
+    out = await tools.upsert_item(_ctx(ledger), dict(SUGGESTION))
+    assert (out["kind"], out["status"], out["created"]) == ("proposal", "open", True)
+    card = _proposals(ledger)[0]
+    assert card.created_by == "pm:Ledger" and card.source == "pm"
+    assert card.plan == SUGGESTION["plan"] and card.why == SUGGESTION["why"]
+    assert ledger.events[-1].event == "upsert_item"
+
+
+async def test_a_fourth_open_suggestion_is_refused_and_nothing_is_stored(ledger):
+    ctx = _ctx(ledger)
+    for n in range(3):
+        await tools.upsert_item(ctx, {**SUGGESTION, "title": f"Suggestion {n}"})
+    with pytest.raises(ToolRefused, match="three suggestions are already open"):
+        await tools.upsert_item(ctx, {**SUGGESTION, "title": "A fourth"})
+    assert len(_proposals(ledger)) == 3
+    # another desk's count is its own, and a closed one frees a place
+    await tools.upsert_item(_ctx(ledger, "pickem"), {**SUGGESTION, "title": "Gus's first"})
+    _proposals(ledger)[0].status = "dismissed"
+    await tools.upsert_item(ctx, {**SUGGESTION, "title": "A fourth"})
+    assert len([p for p in _proposals(ledger) if p.status == "open"]) == 3
+
+
+async def test_a_desk_that_cannot_order_work_has_nothing_to_suggest(ledger, monkeypatch):
+    from dataclasses import replace
+    ctx = _ctx(ledger)
+    monkeypatch.setattr(tools.settings, "desk_orders_enabled", False)
+    with pytest.raises(ToolRefused, match="cannot order work"):
+        await tools.upsert_item(ctx, dict(SUGGESTION))
+    monkeypatch.setattr(tools.settings, "desk_orders_enabled", True)
+    no_kinds = dict(DESKS, atlas=replace(DESKS["atlas"], order_kinds=()))
+    monkeypatch.setattr(tools, "load_desks", lambda: no_kinds)
+    with pytest.raises(ToolRefused, match="cannot order work"):
+        await tools.upsert_item(ctx, dict(SUGGESTION))
+    assert _proposals(ledger) == []
+
+
+async def test_a_manager_can_reword_or_withdraw_its_suggestion_but_never_approve_it(ledger):
+    ctx = _ctx(ledger)
+    out = await tools.upsert_item(ctx, dict(SUGGESTION))
+    card = _proposals(ledger)[0]
+    await tools.update_item(ctx, {"id": out["id"], "effort": "two orders, about an hour"})
+    assert card.effort == "two orders, about an hour" and card.status == "open"
+    with pytest.raises(ToolRefused, match="only the owner"):
+        await tools.update_item(ctx, {"id": out["id"], "status": "approved"})
+    for status in ("approved", "dismissed"):          # nor by raising it again under a status
+        with pytest.raises(ToolRefused, match="only the owner"):
+            await tools.upsert_item(ctx, {**SUGGESTION, "status": status})
+    with pytest.raises(ToolRefused, match="evidence"):                # say why you withdraw
+        await tools.update_item(ctx, {"id": out["id"], "status": "dismissed"})
+    await tools.update_item(ctx, {"id": out["id"], "status": "dismissed",
+                                  "evidence": "the deploy went out by itself at 14:10"})
+    assert card.status == "dismissed"
+    with pytest.raises(ToolRefused, match="raise a new"):             # a closed one stays closed
+        await tools.update_item(ctx, {"id": out["id"], "status": "open"})
+
+
+async def test_the_brief_lists_the_open_suggestions_and_the_cap(ledger):
+    ctx = _ctx(ledger)
+    await tools.upsert_item(ctx, dict(SUGGESTION))
+    await tools.upsert_item(ctx, {**SUGGESTION, "title": "Add the missing check"})
+    _proposals(ledger)[1].status = "approved"
+    brief = await tools.desk_brief(ctx, {})
+    assert brief["suggestions"]["cap"] == 3
+    assert [s["title"] for s in brief["suggestions"]["open"]] == [SUGGESTION["title"]]
+    assert set(brief["suggestions"]["open"][0]) >= {"id", "title", "age"}
