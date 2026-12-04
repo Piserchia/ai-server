@@ -136,3 +136,63 @@ Acceptance on production, from the Desk only: a five-turn conversation with one 
 ## What moves
 
 Phase 2's milestone 2 (plan `2026-12-04-project-desk-phase2`, Tasks 13–15: the GPT lane and platform kinds) follows this plan, by the owner's decision. Its Task 14 note stands: `research-report` and `research-deep` must run workspace-isolated before a desk can order them.
+
+## Milestone A as built and reviewed (2026-12-04)
+
+Built as planned in five commits, then reviewed by a fresh reviewer in three
+looks (`NOT YET` → `LGTM` with a "take next" list → `LGTM`), and pushed at
+18:26 EST as `8301748`.
+
+Where the build differs from the tasks above:
+
+- **A1:** `effort` is required too (spec §5.5: each proposal carries its
+  estimated cost).
+- **A3:** the manager records the request with `from_message` = the approval
+  line. The existing rule refuses a message that is about a card, so that
+  rule has ONE exception: an approved proposal of this desk whose line is
+  exactly `rules.proposal_line(card)`. The request's `parent_id` is the
+  suggestion. The brief also lists what the owner turned down in the last 30
+  days, with their reason, and any yes that has no request yet.
+- **A5:** a re-sort is a `respond` wake carrying `triggers = [{"why":
+  "resort"}]`, not a new mode.
+
+What the review changed:
+
+- **Approve is one guarded step.** `store.update_item(expect_status=)`; of two
+  presses that both read the card open, one wins. The line is built from the
+  card as approved, and the card is put back only when that line could not
+  be stored.
+- **Approve says the truth.** The route returns what the wake did
+  (`manager: {manager, woken, why_not}`); the page says "is on it" only when
+  a job was queued or one was already waiting.
+- One approval makes one request, across lines and after the request is
+  closed; a manager's own writes to a suggestion are guarded on `open`.
+- A re-sort that died, or any manager session started from a button that ran
+  out of turns, is said in the chat.
+
+From the two real requests of the same day, shipped in the same push:
+
+- **A worker gets 75 minutes** (`DESK_WORKER_SESSION_S`), is told so, and is
+  told to leave time to push; a retry is told what stopped the earlier
+  attempt, and a retried fix round keeps the evaluator's findings. (The
+  second request's first two workers each built the whole change, ran the
+  suite green and were cut off by the runner's 30-minute session limit with
+  nothing pushed.) Review-before-push is kept: pushing first would put
+  unreviewed code into an in-place project's served checkout.
+- **At most two builders at once** (`DESK_WORKERS_AT_ONCE`), so long workers
+  cannot hold every runner slot; retries and deploy orders are not held.
+
+Deferred, each safe to ship (the ledger has the detail): the three-open cap
+and the builders cap are check-then-act and can overshoot by one under a
+race; Approve is not tied to the version of the card the owner read;
+`approved_waiting` reads the newest 200 chat lines; a withdrawn suggestion
+answers a late Approve with "already dismissed"; the re-sort button asks for
+no confirmation; work cut off before its first push is still lost (needs a
+checkpoint that is not the served branch, or keeping the clone on timeout);
+stranded `queued` worker rows would hold new starts until the runner's
+startup requeue; small wording.
+
+Still to do for this milestone (task A6): verify the deploy, run the re-sort
+on the eight desks one at a time, and have the owner approve one suggestion
+from the Desk and see it delivered.
+
