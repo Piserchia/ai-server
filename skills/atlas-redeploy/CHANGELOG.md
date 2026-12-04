@@ -1,5 +1,16 @@
 # atlas-redeploy CHANGELOG
 
+## 2026-12-04 — deploy 9b29824..fa98705 (momentum §2a gate fix + range accumulation since 2026-10-16)
+
+- Range base from marker (9b29824); AFTER fa98705 — covers all commits accumulated since the §2a red-gate incident
+- Key commit: fix(momentum): §2a criteria gate accepts `### Criteria observables` heading — E-0057 red since 2026-10-16
+- Gates: dashboard 594 passed ✅; pmedge 67 passed/5 deselected ✅; momentum 563 passed ✅; trader 166 passed/9 skipped ✅; advisors 41 passed ✅; alpha-lab 32 passed/1 warning ✅; quant 77 passed/1 skipped ✅
+- Web build: skipped (no web/ changes in range)
+- Dep installs: skipped (no pyproject.toml or package-lock.json changes)
+- Services restarted: all three (atlas pid 53386, atlas-dash-scheduler pid 53388, atlas-pm-edge pid 53392) → all RUNNING ✅
+- Healthcheck: / → 200 ✅
+- Marker advanced to fa987057
+
 ## 2026-09-20 — deploy ad3ee7b..f91b519 (quant weekly sweep R-0009..R-0012 + swing C-0003 close-out)
 
 - Range: 4 commits — research(quant): weekly sweep R-0009..R-0012 (4/4 REJECT, sma_gate first DSR crossing); research(swing): C-0003 close-out INDETERMINATE; chore(advisors): 2026-09-19 digest; docs(swing): trade run blocked gotcha
