@@ -144,6 +144,13 @@ Migrations under `alembic/versions/`. Never edit existing ones — new file per 
   `op.get_bind().dialect.name == "postgresql"` so the SQLite layer-1b
   harness round-trips the module with the backfills skipped. `jobs.status`
   and its 006 CHECK untouched.
+- `009_project_desk.py` — 2026-12-02 (Project Desk phase 1). Eight new
+  `desk_*` tables (managers, items, work orders, deliveries, messages,
+  lessons, commits, events); additive, no existing table changes.
+- `010_desk_orders.py` — 2026-12-04 (Project Desk phase 2). Additive:
+  nullable `desk_work_orders.model` and `desk_items.spend_ok_usd`, and three
+  indexes on `desk_work_orders` (`job_id`, `eval_job_id`, `desk_id, status`).
+  Round-tripped on SQLite in `tests/test_desk_models.py`.
 
 `alembic/applied_history.txt` (born with 008) is the append-only manifest of
 revisions applied to prod, one id per line. `tests/test_migrations.py`

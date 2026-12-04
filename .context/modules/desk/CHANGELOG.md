@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 12: documentation for milestone 1
+
+**Agent task**: Project Desk phase 2, plan task 12, step 1.
+**Files changed**: this module's `CONTEXT.md` (what exists now) and `skills/DEBUG.md` (first checks for a work order), `.context/modules/db/CONTEXT.md` (migrations 009 and 010 in the list), `docs/TROUBLESHOOTING.md` (a request that says "working" with nothing running), `SERVER.md`.
+**Why**: milestone 1 is about to be reviewed as a whole and deployed.
+**Side effects**: none.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Phase 2, task 11: work orders, Approve and feedback in the app
 
 **Agent task**: Project Desk phase 2, plan task 11.

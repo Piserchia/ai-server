@@ -12,10 +12,15 @@ type to. Spec: `docs/superpowers/specs/2026-12-02-project-desk-design.md`
 (accepted 2026-12-02). Phase 1 plan:
 `docs/superpowers/plans/2026-12-02-project-desk-phase1.md`.
 
-Phase 1 ("See") is what exists: the ledger, the tick, the `pm` skill
-(intake, respond, standup) and the app. A PM cannot start work yet — work
-orders, workers and evaluators are Phase 2; lessons, scorecards and firing
-are Phase 3. The tables for both already exist (migration 009).
+Phase 1 ("See") is live since 2026-12-03: the ledger, the tick, the `pm`
+skill (intake, respond, standup) and the app. Phase 2 ("Ask → delivered",
+plan `docs/superpowers/plans/2026-12-04-project-desk-phase2.md`) adds work
+orders: a manager orders work (`open_work_order`), a `pm-worker` builds it, a
+`pm-evaluate` session judges it, the tick moves each order along and wakes
+the manager to review, and the owner approves spend and deploys and gives
+feedback. Milestone 1 of phase 2 is the Claude lane end to end; milestone 2
+adds the GPT lane and platform kinds. Lessons, scorecards and firing are
+phase 3.
 
 ## How it fits together
 

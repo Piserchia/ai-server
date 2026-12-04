@@ -3571,3 +3571,19 @@ Nothing to redo: the deploy is in place. Since 2026-12-04 the restart is done by
 
 ### Prevention
 In `skills/server-deploy/SKILL.md` the restart command is the session's last command; everything else is written before it.
+
+## Symptom: a request on the Project Desk says "working" but no job is running — 2026-12-04
+
+### Cause
+One of the holds on new work is in force, a job was killed by a runner restart, or the request has gone to the owner.
+
+### Diagnosis
+- The request's check note on the Desk says which: "order N of M waiting to start (…)" names the hold — the Claude window is paused, the desk has started its daily number of worker jobs (`DESK_WORKER_JOBS_PER_DAY`), or the request passed its spend limit and an open "This request has cost $X …" card is under Needs you.
+- `SELECT title, status, round, evidence->>'held', evidence->>'failed_reason' FROM desk_work_orders WHERE item_id='<request id>' ORDER BY created_at;`
+- A worker or evaluator job that died in a deploy's runner restart (`terminal_reason=interrupted` or "exit code 143") is started again once by the next tick; a second such death fails the order and wakes the manager.
+
+### Fix
+Nothing by hand in the normal case: answer the card under Needs you, or wait for the pause to lift. To stop everything a request is doing, cancel the request on its card — its orders and their live jobs go with it. To stop all building while leaving the boards and chat working, set `DESK_ORDERS_ENABLED=0` in the server's `.env` and restart the runner.
+
+### Prevention
+Do not push to `origin/main` (a deploy restarts the runner) while a Desk worker is mid-build unless the work can afford one retry.
