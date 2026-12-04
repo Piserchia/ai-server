@@ -1,0 +1,186 @@
+# Changelog: desk
+
+<!-- Newest entries at top. Every session that modifies this module appends here. -->
+
+## 2026-12-03 — A delivery date given without a time is a day, not midnight UTC
+
+**Agent task**: found on the fourth real briefing (The Server): the manager passed `delivered_at: "2026-12-03"` for seven deliveries.
+**Files changed**: `src/desk/tools.py` (`_delivered_at`, new `_named_commit_date`, `_DATE_ONLY`), `tests/test_desk_tools.py`.
+**Why**: a date-only value was stored as 00:00 UTC, which is the evening before in the owner's time zone, so something shipped on 12-03 read as shipped 12-02.
+**Side effects**: a date-only `delivered_at` now becomes the named commit's own timestamp when that commit was made within one day of the stated date, else 12:00 UTC. A value with a time is still taken as written. Rows already stored at exactly 00:00:00 UTC are corrected by hand after this deploys.
+**Gotchas discovered**: none new; same family as the entry below — a stored value that is exact for one reader (UTC) and wrong for the one who looks at it.
+
+## 2026-12-03 — A delivery is dated when it shipped, not when it was recorded
+
+**Agent task**: found while checking the first two real briefings (owner's instruction: check each board before starting the next).
+**Files changed**: `src/desk/tools.py` (`_delivered_at`; `record_delivery` schema text), `src/desk/store.py` (`commit_date(desk_id, sha)`), `src/desk/rules.py` (`SHA_PREFIX`), `skills/pm/SKILL.md` (intake step 6 and the tool list), tests (`test_desk_tools.py`, `test_desk_skill.py`, `test_desk_store_pg.py`, `desk_fakes.py`).
+**Why**: `record_delivery` defaulted `delivered_at` to now. The Props manager passed dates; the Atlas manager did not, and ten deliveries from 2026-11-18 to 2026-12-03 all read "shipped today", which also breaks the board's ordering and ages.
+**Side effects**: a `record_delivery` call with no `delivered_at`, no collected commit and no open request as `item_id` is now refused with a sentence saying what to pass. That includes an undated REPLAY of a delivery already recorded (the date is worked out before the dedupe lookup): the manager passes a date and gets `created: false`. The ten Atlas rows already written keep today's date until they are corrected by hand after this deploys; re-recording cannot repair them, because `add_delivery` returns the existing row for a known `dedupe_key`. **Done 2026-12-03 21:47Z, after `cbea9e9` deployed**: one transaction set eight rows from `desk_commits` (the commit named by each `dedupe_key`) and two from the dated CHANGELOG entries their own `why_source` names (`alpha-govern…` → 2026-12-01, `trader-T-005…` → 2026-11-22, both 12:00Z); before, all ten read 2026-12-03 20:54Z/20:55Z. A `delivery_dates_corrected` row in `desk_events` records it. No delivery on any desk is left stamped at its creation time.
+**Review (independent, 2026-12-03: "LGTM with fixes")**: the first version let ANY `item_id` take "now" (a loop result linked to its workstream card reproduced the defect) → only an open request does; this entry claimed the hand correction as done → reworded. Also from that review: the date is the newest of all the commits a delivery names, up to `1 + MAX_LIST` of them (was 12); the skill says "never today unless it shipped today" and standup step 4 names `delivered_at`; tests pin the future-date clamp and a commit date beating `item_id`. Deferred minor: an undated replay is refused rather than answered `created: false`.
+**Gotchas discovered**: a tool default that is right for one caller (a request delivered now) was silently wrong for another (history read at intake). When a field's honest value cannot be derived, refuse rather than default.
+
+## 2026-12-03 — Urgent "Needs you" cards send one Telegram message
+
+**Agent task**: spec §5.9 ("High-severity actions also send one Telegram message through the existing outbox"), pulled forward from phase 3 on the owner's decision of 2026-12-03 (asked: "how should you find out?" — answered: "Telegram, urgent only, now").
+**Files changed**:
+- `src/desk/rules.py` — `needs_alert(item, now)` (open owner action, severity `high`, not snoozed), `alert_text(cards, base_url=)` (one message: a single card shows title, why, effort and where to look; several cards are a short list, six lines then "and N more"), `ALERT_EVENT`.
+- `src/desk/store.py` — `alerted_item_ids(item_ids)`.
+- `src/desk/tick.py` — step `alerts` (`_alert_needs_you`), `ALERT_GAP_S = 600`, `TickState.last_alert`.
+- `src/config.py`, `.env.example` — `DESK_ALERTS_ENABLED` (default on), `DESK_PUBLIC_URL` (default empty).
+- `src/notify/` — ops kind `desk_needs_you` (see that module's changelog).
+- Tests: `tests/test_desk_rules.py`, `tests/test_desk_tick.py`, `tests/test_desk_config.py`, `tests/test_notify_telegram.py`, `tests/test_desk_store_pg.py`, `tests/desk_fakes.py`.
+**Why**: as built, nothing told the owner that a card was waiting; they had to open the Desk.
+**Side effects**: the launch card "Put Cloudflare Access in front of the dashboard hostname" is `high`, so the first tick after this deploys sends one message for it. A card is told about once, ever (the mark is a `needs_you_alert` row in `desk_events`); snoozing delays an untold card, it does not re-announce a told one. No message when `DESK_ENABLED=0`.
+**Gotchas discovered**: see `skills/GOTCHAS.md` — manager-written text in a Telegram message must not be tappable.
+**Review (independent, 2026-12-03: "LGTM with fixes")**: the first sanitiser broke a sigil only when a word character followed it; Telegram deletes eight code points before parsing, so `/<U+202E>resume` arrived tappable. Fixed test-first: format characters dropped, zero-width space after every `/ @ # $ .`. Also from that review: the alert mark carries `notice_id`; tests for a newline forging a line, a card on a desk no longer in `desk.yml`, and `$`. Deferred minors: a notice the outbox gives up on is not re-sent; marks are written one transaction per card after the enqueue; link previews are on; `alerted_item_ids` SQL runs only in the opt-in Postgres test; message order is not asserted.
+
+## 2026-12-02 — Review fix pass (independent whole-branch review: "LGTM with fixes")
+
+**Agent task**: Project Desk phase 1, Task 13 — the final review's Critical and Important findings, fixed test-first in one pass.
+**Files changed** (finding → fix):
+- **C1, a `desk` payload could be forged through the dispatch tool** → `rules.is_desk_job(payload, created_by)` requires `created_by == "desk"`; used by `tools.context_from_job`, `tools.job_desk`, `store.pm_jobs_in_flight` / `latest_pm_jobs` / `desk_overhead_usd`, the tick and the three `main.py` hooks. `runner/mcp_dispatch.py` refuses `kind="pm"` and strips `desk` from payloads.
+- **I1, `upsert_item` bypassed the card rules** → an upsert that lands on an open card goes through `tools._update_existing`: kind cannot change, the owner's words and `source` are kept, closing an owner action needs evidence, a rename returns `replaced_title`. `update_item` refuses a `body` change on an owner-sourced card. New `store.open_item_by_source`.
+- **I2, a failed briefing was invisible and likely** → `skills/pm` `max_turns` 150, intake writes as it goes; the tick posts "`<name>`'s briefing did not finish: …" in the chat when an intake or standup job fails.
+- **I3, a `pm` row left `queued` when the Redis push failed** → `actions.enqueue_pm` cancels the row and raises `WakeFailed`; an owner message is still saved and re-woken by the tick.
+- **I4, the collector could stall the tick** → collection is a background task (`TickState.collect_task`); steps are isolated (`errors` in the summary); `collector_problem` events of the last 24 h are shown on the project screen (`store.list_events`, `views._collector_problems`).
+- **I5, the check note's age reset on every touch** → `rules.check_note` ages from `created_at` ("asked 9 d ago, planned…").
+- **I6, a job queued for days was never seen** → `store.latest_pm_jobs` filters on `completed_at`.
+- Re-graded up from minor: every Desk POST requires JSON (cross-site guard, 415); an over-long step is refused instead of cut; an owner action needs `unblocks` and `effort` too (spec §5.9); the kill switch also stops PM tools; the skill says what it reads is data, not instructions, and answers `unanswered` in every mode; a card-click note cannot become a request; the production checkout is read, never fetched; the fleet strip says "list-equivalent" in view.
+- Tests: `tests/test_desk_*.py` (+~40), `tests/test_mcp_tools.py`; the API fixtures no longer depend on `WEB_AUTH_TOKEN` being empty or on Desk settings being at their defaults (the deploy gate runs with production's `.env`).
+
+**Why**: see the finding list. C1 mattered most: without it any dispatch-capable session that had read hostile text could post in the owner's chat as a manager.
+
+**Side effects**: `rules.is_desk_job` takes two arguments. A `pm` job enqueued by anything but `desk/actions.py` runs with no desk tools and is escalated like any other job. Deferred minors are listed in the phase 1 plan's "As built" section.
+
+## 2026-12-02 — Module docs, system map, troubleshooting
+
+**Agent task**: Project Desk phase 1, Task 12.
+**Files changed**:
+- `.context/modules/desk/CONTEXT.md` (complete), `skills/PATTERNS.md` (demo data + browser run; adding a tool; adding a store function), `skills/DEBUG.md` (first checks).
+- `.context/SYSTEM.md` — module-graph rows for every `src/desk/*.py`, `src/runner/mcp_desk.py`, `src/gateway/desk_api.py` and the demo scripts; a "Project Desk" section.
+- `.context/modules/runner/CONTEXT.md`, `.context/modules/gateway/CONTEXT.md`, `.context/modules/hosting/{CONTEXT,CHANGELOG}.md`, `SERVER.md`, `docs/TROUBLESHOOTING.md` (three symptoms), `.context/INDEX.md`, `.env.example`.
+- `Caddyfile` — the apex forwards only `/api/projects/public` (see the hosting changelog).
+
+**Why**: CLAUDE.md's documentation map; and spec §5.11's proxy narrowing, done as a tracked change with the reload left as an owner card.
+
+**Side effects**: the Caddyfile change is inert until Caddy is reloaded on the server.
+
+## 2026-12-02 — The Desk app
+
+**Agent task**: Project Desk phase 1, Task 11.
+**Files changed**:
+- `desk_app/` — NEW, build-less ES modules served at `/desk`: `index.html`, `styles.css`, `icon.svg`, `app.js` (hash router, one polling loop for the screen in view, the fleet strip), `api.js`, `ui.js`, `views/home.js`, `views/project.js`, `views/item.js`, `views/job.js`, `views/cards.js`.
+- `scripts/desk-demo-seed.py`, `scripts/desk-demo-server.py`, `scripts/desk-drive.mjs` — a throwaway demo database, a hermetic gateway on it (in-memory Redis) and a headless-Chrome run of 28 checks. All three refuse any database whose name does not start with `aiserver_desk_demo_`.
+- `desk.yml`, `skills/pm/SKILL.md`, `src/desk/tools.py` — steps put anything to copy between backticks; the app gives exactly that text a Copy button.
+- `tests/test_desk_app_static.py`.
+
+**Why**: the owner manages projects from this page instead of terminals and markdown files.
+
+**Side effects**: none outside the app. Rules the static test enforces: no `innerHTML` (or any other HTML sink), no inline script, no URL to another origin, every file a type the server serves, requests only to `/api/desk/*` and `/api/jobs/*`, the words "spent"/"billed" never appear. Found by the browser run and fixed: a card stayed on screen after its answer was sent while the answer box still had focus (`cards.js` now blurs before refreshing).
+
+## 2026-12-02 — Views
+
+**Agent task**: Project Desk phase 1, Task 10.
+**Files changed**:
+- `src/desk/views.py` — pure shaping: `card`, `delivery_card`, `message_out`, `manager_out`, `commit_out`, `job_out`, `build_fleet`, `build_home`, `build_project`, `build_item`.
+- `tests/test_desk_views.py`.
+
+**Why**: the API routes stay a list of store calls; everything about what the app sees is one pure module.
+
+**Side effects**: money appears only as `cost_usd_list` / `week_usd` (list-equivalent). Ages under 48 hours are shown in hours ("24 h"), then days.
+
+## 2026-12-02 — The tick
+
+**Agent task**: Project Desk phase 1, Task 9.
+**Files changed**:
+- `src/desk/tick.py` — `desk_loop(shutdown)` and `tick_once(now, state)`: first-run hiring and seeding; the collector every 10 minutes; manager bookkeeping from finished `pm` jobs (`pm_job_seen` events make it once per job); a check note in words on every open request (rewritten when the words change or every 10 minutes); re-wake of a manager whose owner message is 3 minutes unanswered with no `pm` job in flight (3 tries, then a system message in the chat); one standup wake per desk per 20 hours when something happened, behind `rules.may_system_wake`.
+- `tests/test_desk_tick.py`.
+
+**Why**: the "timer" the owner asked for must cost nothing when nothing changed. Everything here is SQL and git; the only spend is a wake, and a wake is one ordinary queued job.
+
+**Side effects**: the standup wake is pulled forward from the spec's Phase 2 (boards would go stale the day after intake otherwise). `orders_enabled` is hard-coded false until Phase 2, so a planned request's note reads "building from the Desk is not switched on yet".
+
+## 2026-12-02 — The `pm` skill and the Project Office charter
+
+**Agent task**: Project Desk phase 1, Task 8.
+**Files changed**:
+- `skills/pm/SKILL.md` — NEW. One skill for every desk: `desk=<id> mode=<intake|respond|standup>`. Opus 5 / high, `acceptEdits`, `isolation: workspace`, `privilege_class: read-only`, tag `needs-desk-mcp`, no dispatch, no subagents, no escalation.
+- `.context/org/divisions/project-office/CHARTER.md` — NEW division claiming `pm`.
+- `.context/SKILLS_REGISTRY.md` — row for `pm`.
+- `src/desk/tools.py` — `desk_brief` now lists each repo with the path the collector would read (`pick_repo_path`), so a PM whose desk covers several projects knows where they are.
+- `tests/test_desk_skill.py`, `tests/test_desk_tools.py`.
+
+**Why**: identity (name, voice, desk) comes from the ledger through `desk_brief`, so eight managers are one skill and a successor is a row, not a file.
+
+**Side effects**: `.context/org/ORG.md` does not list the new division — that file is owner-only; the two-line change is a seeded "Needs you" card on the `platform` desk (spec §7 S3).
+
+## 2026-12-02 — The PM's tools
+
+**Agent task**: Project Desk phase 1, Task 7.
+**Files changed**:
+- `src/desk/tools.py` — `TOOL_SPECS` (nine tools), `call(name, job, args)` (the one entry point: always returns an MCP result, never raises, audits `desk_tool`), `render` (≤ 24,000 characters; a cut list reports `<key>_omitted`), `job_desk`, `context_from_job`.
+- `tests/test_desk_tools.py`.
+
+**Why**: the scope of every tool is the desk in the job payload; ids from another desk, unknown statuses, a request without the owner's message, an owner action without why/steps/source, a delivery without a source for its why — each is refused with a sentence the model can act on.
+
+**Side effects**: a `request` can only be created from an owner message (`from_message`), which copies the owner's words into `body` and makes `message:<id>` its `source_ref`. A PM cannot set `answer`, `snoozed_until`, `check_note` or `source`. Closing an owner action requires `evidence` (kept in the `update_item` event). `proposal` cards are refused until Phase 3.
+
+## 2026-12-02 — Owner and system actions
+
+**Agent task**: Project Desk phase 1, Task 6.
+**Files changed**:
+- `src/desk/actions.py` — `enqueue_pm` (one queued `pm` job per desk; `front=True` LPUSHes for owner messages; standups on Sonnet; a manager's `model` override wins), `post_owner_message`, `item_action` (answer / done / snooze / dismiss / nudge / cancel / reopen with a per-kind matrix), `request_intake`, `ensure_managers`, `ensure_seed_cards`. `ActionRefused` / `NotFound` carry the sentence the owner sees.
+- `src/db.py` — comment only: the Desk is a third front-of-queue producer.
+- `tests/desk_fakes.py`, `tests/test_desk_fakes.py` — an in-memory `FakeStore` and a parity test that keeps its coroutine signatures equal to the real store's.
+- `tests/test_desk_actions.py`.
+
+**Why**: the web process and the tick need the same definition of "wake a PM" and "act on a card".
+
+**Side effects**: PM jobs are created with `created_by="desk"` (origin `system`), so a completed PM job sends no Telegram card. Answering, finishing or nudging a card writes an owner-authored line into the desk chat and wakes the PM; a seed card the owner closed is never recreated; a fired manager is never auto-replaced.
+
+## 2026-12-02 — The commit collector
+
+**Agent task**: Project Desk phase 1, Task 5.
+**Files changed**:
+- `src/desk/collector.py` — `collect_once(desks)` reads each desk repo's `git log` (last 45 days, 200 commits, the remote default branch plus HEAD) into `desk_commits`, linking commits to jobs and work orders by `Job:` / `Desk-Order:` trailers. `read_repo` never raises: a missing path, a non-git directory, a timeout (20 s) or a failed fetch comes back as one sentence and is written as a `collector_problem` event at most once a day per repo.
+- `tests/test_desk_collector.py` — parsing (bad bytes, long fields), a real temporary repo, timeout, failed fetch, one unreadable repo beside a readable one.
+
+**Why**: the owner's terminal work never reaches the job queue; git history is the one record every project keeps.
+
+**Side effects**: `git fetch` updates remote-tracking refs in the runtime clones (refs only; working trees untouched). Git runs in a worker thread.
+
+## 2026-12-02 — The ledger store
+
+**Agent task**: Project Desk phase 1, Task 4.
+**Files changed**:
+- `src/desk/store.py` — every statement against `desk_*` (managers, items, messages, deliveries, commits, events) and the read-only `jobs` queries the Desk needs (`recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`), plus `counts_by_desk`. A missing table (SQLSTATE 42P01) is raised as `LedgerUnavailable`.
+- `tests/desk_pg.py` — opt-in fixture: derives an `aiserver_desk_test_*` database, runs the real alembic chain into it, drops it; refuses any other name.
+- `tests/test_desk_store_pg.py` — 2 always-on tests, 14 round-trips that run with `AI_SERVER_RUN_DB_TESTS=1`.
+
+**Why**: one module owns the SQL so the rules stay pure and the web process and the runner share one definition of every write.
+
+**Side effects**: none on existing code. Gotcha recorded in `skills/GOTCHAS.md`: run the opt-in tests with a `POSTGRES_DSN` whose database name does not exist (the fixtures replace the name), so nothing unpatched can reach a real database.
+
+## 2026-12-02 — Pure ledger rules
+
+**Agent task**: Project Desk phase 1, Task 3.
+**Files changed**:
+- `src/desk/rules.py` — vocabularies (`ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`), `validate_item` / `validate_status` / `validate_delivery` (sentences, not codes), `check_note` (the tick's answer in words), `needs_you_key`, `board_column`, `is_snoozed`, `parse_trailers`, `humanize_age`, `clip`, `may_system_wake`, `week_overhead_ok`, `is_desk_job`, `default_status`.
+- `tests/test_desk_rules.py`.
+
+**Why**: what a card may say and when the tick may wake a model are decisions; keeping them pure makes every one of them testable without a database.
+
+**Side effects**: none.
+
+## 2026-12-02 — desk.yml roster and its loader
+
+**Agent task**: Project Desk phase 1, Task 2 (plan-2026-12-02-project-desk-phase1).
+**Files changed**:
+- `desk.yml` — eight desks (atlas, sportsbetting, moneymachine, pickem, baseball-bingo, content-forge, knowledge, platform): projects, repos, skill prefixes, primary documents, PM name and voice, a bench of two, and three launch cards on `platform`.
+- `src/desk/config.py` — `load_desks` / `get_desk` / `desk_for_job`, frozen dataclasses, validation that names the desk and field.
+- `src/config.py` — `desk_enabled`, `desk_weekly_budget_usd` (40), `desk_system_wakes_per_day` (6).
+- `tests/test_desk_config.py`.
+
+**Why**: a desk id is not a project slug (`knowledge` covers three projects, `platform` none), so the mapping has to live somewhere tracked; mutable state stays in Postgres because production is pull-only.
+
+**Side effects**: none yet — nothing imports the loader until the store and tick land.

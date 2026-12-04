@@ -6,10 +6,11 @@ Statuses: `proposed` (written, not approved) · `accepted` (approved, not built)
 
 Use `python scripts/lib.py status <id>` to check whether a document is current, and `python scripts/lib.py show <id> --section <n|heading>` to read one section without loading the whole file. Cite a document as `lib: <id> §<heading>`.
 
-## Specs (14)
+## Specs (15)
 
 | id | status | date | summary | path |
 |---|---|---|---|---|
+| `spec-2026-12-02-project-desk` | accepted | 2026-12-02 | The Project Desk: a web app at the dashboard hostname where the owner sees, per project, what is being worked on, what is blocked, what shipped and why, and the short list of things only they can unblock; plus one … | `docs/superpowers/specs/2026-12-02-project-desk-design.md` |
 | `spec-2026-10-21-moneymachine-company` | shipped | 2026-10-21 | A new moneymachine project repo organising money-making work into domain buckets (etf, longterm, shortterm, crypto), each run by the same six-officer hierarchy expressed as shared bucket-parameterised ai-server skills … | `docs/superpowers/specs/2026-10-21-moneymachine-company-design.md` |
 | `spec-2026-10-08-pickem-charts` | shipped | 2026-10-08 | Per-player 'ask for a chart' on pickem: a plain-language prompt becomes a gateway job for a pickem-chart skill (Opus 5 / low) with a tool-less pickem-chart-check subagent, stored as sandboxed read-only SQL plus a chart … | `docs/superpowers/specs/2026-10-08-pickem-charts-design.md` |
 | `spec-2026-10-05-observability-and-trading-unblock` | proposed | 2026-10-05 | The project of record: make the server observable (tokens, cost, turns and terminal reason on every job), one command grammar and control plane, a durable notify outbox with cards that move, approvals as buttons, a … | `docs/superpowers/specs/2026-10-05-observability-and-trading-unblock-design.md` |
@@ -25,10 +26,11 @@ Use `python scripts/lib.py status <id>` to check whether a document is current, 
 | `spec-2026-04-20-telegram-interface-redesign` | shipped | 2026-04-20 | Thread-based Telegram conversations replacing the 16 slash commands: every /task opens a reply chain, inline buttons for approve/cancel/rate, four-level error handling. Status line: approved design, ready for … | `docs/superpowers/specs/2026-04-20-telegram-interface-redesign.md` |
 | `spec-2026-04-16-assistant-system-design` | historical | 2026-04-16 | The original system design written before any code: mission and non-goals, the six nouns, the 18-skill catalog, orchestration, the model-selection framework, context and documentation, self-evaluation, self-improvement … | `docs/assistant-system-design.md` |
 
-## Plans (26)
+## Plans (27)
 
 | id | status | date | summary | path |
 |---|---|---|---|---|
+| `plan-2026-12-02-project-desk-phase1` | accepted | 2026-12-02 | Phase 1 ("See") of the Project Desk: migration 009 and the desk ledger, the desk config, a free once-a-minute tick (commit collector, per-request check note, one daily standup wake per active desk), the desk MCP tools … | `docs/superpowers/plans/2026-12-02-project-desk-phase1.md` |
 | `plan-2026-10-28-project-library` | built | 2026-10-28 | Give every design document a machine-readable identity (front-matter: id, type, status, supersedes), generate one small index from it, and let agents fetch a single section by id instead of reading whole files. A test … | `docs/superpowers/plans/2026-10-28-project-library.md` |
 | `plan-2026-10-21-observability-phase1-recut` | built | 2026-10-21 | Observability Phase 1 re-cut against the landed Codex slice: the P0 plan's tasks renumbered to migration 008, de-duplicated, and split into Tier A (notify outbox + origin, cost columns + reconcile, ops hygiene … | `docs/superpowers/plans/2026-10-21-observability-phase1-recut.md` |
 | `plan-2026-10-21-moneymachine-company` | shipped | 2026-10-21 | Stand up the moneymachine project (canonical repo + runtime clone), the mmcore tooling, four bucket directories, nine mm-* skills, the moneymachine org division, three schedule rows and the registry paperwork. The spec … | `docs/superpowers/plans/2026-10-21-moneymachine-company.md` |
@@ -71,10 +73,11 @@ Use `python scripts/lib.py status <id>` to check whether a document is current, 
 | `report-2026-07-10-evaluation` | historical | 2026-07-10 | Runtime audit of the whole repo and the live Mac Mini: loop defects (the review sub-agent never fired, stranded queued jobs, dead backups), a cleanup batch and the subagent-suite plan, with a T1-T17 status table … | `docs/EVALUATION_2026-07-10.md` |
 | `report-2026-04-18-evaluation` | historical | 2026-04-18 | Full evaluation of the repo at commit a399cc7: goals and how they are pursued, a model of ideal Claude context injection, the gap against it, and fifteen ROI-ordered recommendations with a live implementation-status … | `docs/EVALUATION_2026-04-18.md` |
 
-## Charters (6)
+## Charters (7)
 
 | id | status | date | summary | path |
 |---|---|---|---|---|
+| `charter-project-office` | living | 2026-12-02 | Project Office division: one project-manager agent (`pm`) per desk of the owner's Project Desk. Each keeps its desk's board true from primary sources, answers the owner in the Desk chat and records requests. Read-only … | `.context/org/divisions/project-office/CHARTER.md` |
 | `charter-moneymachine` | living | 2026-10-21 | MoneyMachine division (manager mm-ceo): run the MoneyMachine Company, four domain buckets with one shared officer hierarchy expressed as nine mm-* skills parameterised by bucket, reports only with no order path … | `.context/org/divisions/moneymachine/CHARTER.md` |
 | `charter-platform-ops` | living | 2026-07-28 | Platform Ops division (manager ops-manager): the server stays healthy, deploys are safe, and failures are detected and recovered fast; owns server code changes, the deploy pipeline, DR and incident response. | `.context/org/divisions/platform-ops/CHARTER.md` |
 | `charter-knowledge` | living | 2026-07-28 | Knowledge division (manager knowledge-manager): produce research, ideas and content that compound over time (MISSION objectives B/E and section L) and keep the content stores useful, deduplicated and backed up. | `.context/org/divisions/knowledge/CHARTER.md` |

@@ -14,9 +14,13 @@
     }
 }
 
-# Public landing page at apex — lists hosted projects
+# Public landing page at apex — lists hosted projects.
+# Only the ONE unauthenticated API path the landing page calls is forwarded
+# (static/index.html → /api/projects/public). Everything else under /api/,
+# including the Project Desk's /api/desk/*, is reachable only on the dashboard
+# hostname (2026-12-02; before this every /api/* path was forwarded here).
 http://chrispiserchia.com {
-    handle /api/* {
+    handle /api/projects/public {
         reverse_proxy localhost:8080
     }
     handle {

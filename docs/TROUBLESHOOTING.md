@@ -22,6 +22,48 @@ failures in the wild — it's a living document.
 
 ---
 
+## Symptom: the Desk says "The Desk's tables are not there yet"
+
+**Cause**: the code is deployed but migration 009 (`desk_*` tables) has not
+run on this database. The Desk API answers 503 with that sentence and the
+runner logs `desk ledger missing; the tick is idle until migration 009 runs`
+once. Nothing else is affected — the runner keeps processing jobs.
+
+**Fix**: run the deploy's migrate step (`server-deploy` does it:
+`alembic upgrade head` from the production checkout — never from the dev
+repo, whose `.env` points at the production database but is not the place
+migrations run from). Confirm with `alembic current` → `009`. The tick picks
+the ledger up within a minute; no restart is needed.
+
+## Symptom: a project manager never answers in the Desk chat
+
+Work down this list:
+
+1. **Is the Desk on?** `DESK_ENABLED=0` in `.env` makes every POST answer 409
+   and stops all wakes. The page says so in a banner.
+2. **Is Claude paused?** The strip at the top of the Desk shows "Claude
+   paused until …"; a manager's reply is an ordinary queued job and waits
+   with everything else.
+3. **Did the job fail?** Open the project; failed `pm` jobs are in the
+   activity feed with their error. After three tries the chat itself says
+   "`<name>` did not answer after 3 tries."
+   `SELECT status, error_message, created_at FROM jobs WHERE kind='pm' ORDER BY created_at DESC LIMIT 5;`
+4. **Is there a manager?** `SELECT desk_id, name, status, failed_streak FROM desk_managers;`
+   — a `paused` or missing manager is never woken (messages are kept).
+5. **Is the tick running?** `grep "desk loop started" volumes/logs/runner.log | tail -1`.
+
+Desk jobs are deliberately not escalated and send no Telegram card
+(`.context/modules/desk/CONTEXT.md`), so a failing manager is quiet
+everywhere except the Desk.
+
+## Symptom: `https://chrispiserchia.com/api/…` returns 404 after 2026-12-02
+
+**Cause**: intended. The public hostname forwards only `/api/projects/public`
+(the landing page's one call) since the Project Desk release; every other API
+path is served on the dashboard hostname only. If the public hostname still
+forwards everything, Caddy has not been reloaded since the deploy:
+`cd ~/Library/Application\ Support/ai-server && caddy reload --config ./Caddyfile`.
+
 ## Symptom: atlas workspace clone fails with "Resource deadlock avoided" / "bad sha1 file"
 
 ### Root cause (diagnosed 2026-10-26, jobs `af3c9443`, `fba31c7b`; recurrence 2026-10-26 10:00 job `fba31c7b-bf9f-4163-a9d9-5230d3b48865` — scheduled `atlas-advisors-ingest` tick failed on dup `.git/objects/ce/1f17e9fde…`; by the time self-diagnose ran the dup files were already gone / fsck clean, confirming transient FileProvider interference. Durable prevention still pending — see Recurrence prevention section.)
@@ -3494,3 +3536,22 @@ trigger is a positively declared name that the file positively lacks.
 **Cause**: INV-9 claim guard. The runner popped a job id from Redis, read the row as `queued`, but by the time it claimed the row with its guarded `UPDATE … WHERE status='queued'` someone else had changed it — almost always a user cancel (`/cancel`, the task button, `/clear`, `DELETE /api/jobs`) that raced the pop, occasionally a second worker. The job did not run, nothing was written for it, the slot was released.
 
 **Action**: none. The row shows the state the other writer gave it (`cancelled` with `terminal_reason=interrupted`, or `running` under another worker). A burst of these lines with no cancels behind them would mean duplicate ids in `jobs:queue` — check `redis-cli lrange jobs:queue 0 -1` for repeats and `reconcile.requeue_stranded_queued` in the runner log.
+
+## Symptom: a skill's every run ends `completed` with `terminal_reason=max_turns`, nothing it built survives, and the same job is dispatched again the next day — 2026-12-02
+
+**Cause**: the skill's `max_turns` is below what its procedure needs, and the agent cannot see its own turn count — so any "reserve N turns for close-out" instruction in the SKILL.md is unenforceable and a time-based seal (e.g. "close out at 70 min") never fires because the turn cap binds first. `max_turns` exhaustion is recorded as *completed* (INV-16) and deletes the workspace, so a workspace-isolated skill that has not pushed loses everything, including any state counter it incremented inside the clone. Seen on `mm-engineer`: 7/7 runs died at `max_turns: 100` after 100–116 tool calls and 23–44 minutes, zero commits, and the `cycle.json` attempt counter never reached `origin/main`, so the loop's 2-attempt cap never tripped and `mm-resume` re-dispatched the identical stage daily (~$13 a run).
+
+**Diagnostic**:
+```bash
+# which kinds never finish, and how many tool calls they make before dying
+psql assistant -tA -F' | ' -c "select kind, count(*) filter (where terminal_reason='ok') ok, count(*) filter (where terminal_reason='max_turns') mt, round(avg(num_turns) filter (where terminal_reason='ok')) ok_turns from jobs where completed_at > now()-interval '60 days' group by kind having count(*) filter (where terminal_reason='max_turns') > 0 order by mt desc"
+# for one job: tool-call count, wall minutes, did it ever commit/push, last words
+f="$HOME/Library/Application Support/ai-server/volumes/audit_log/<job_id>.jsonl"
+python3 -c "import json,sys; r=[json.loads(l) for l in open(sys.argv[1])]; tu=[x for x in r if x['kind']=='tool_use']; b=[x['input'].get('command','') for x in tu if x['tool_name']=='Bash']; print(len(tu),'tools; push' if any('git push' in c for c in b) else 'no push'); print([x['text'][:120] for x in r if x['kind']=='text'][-1])" "$f"
+```
+
+**Fix**: raise `max_turns` so the time ceiling binds first (sibling stages' `num_turns` on ok runs tell you the scale; the runner imposes no cap), and make the skill push a checkpoint after each phase that must survive — above all any counter the loop's caps depend on. Compare against the skill's own `session_timeout_seconds` so 200 turns cannot outrun the timeout at the observed pace.
+
+**Prevention**: `tests/test_mm_skills.py::test_engineer_turn_budget_fits_its_procedure` pins the engineer's cap; the `schedule-monitor` / healthcheck do not see this (a `max_turns` row is `completed`), so review the first query above whenever a kind's cost rises without output.
+
+**The partial variant (same day, two more kinds)**: a cap that sits *inside* the procedure's natural band produces a coin flip, not a 0% rate — `atlas-firm-rollup` 11 capped / 5 ok between 10-26 and 12-01 (`max_turns: 25`; ok runs 24–36 turns), `mm-report` 2 capped / 2 ok (`max_turns: 40`; ok runs 49 turns). A capped row's `num_turns` is exactly `max_turns + 1`, which is the quickest way to recognise one. The two root causes were different and both were procedural, so raising the cap alone would have been a symptom fix: the firm supervisor spent 8–14 turns per run re-discovering `DATABASE_URL` (not exported into the shell) and guessing `firm.checks` columns that do not exist — fixed by a deterministic, read-only `firm.cli status` block (atlas repo) that the skill reads in one call; the reporter wrote its memo and seventeen ledger entries, then died editing the CHANGELOG before its single end-of-run commit — fixed by splitting into a memo commit pushed first and a housekeeping commit after, plus reading spend from `jobs.cost_usd_list` instead of re-pricing audit logs (a third of its turns). Pins: `tests/test_atlas_skills.py`, `tests/test_mm_skills.py::test_report_*`. Audit logs older than ~2 weeks are pruned, so run the diagnostic while the evidence exists.

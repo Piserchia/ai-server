@@ -1,5 +1,5 @@
 """
-ORM models. Seven tables.
+ORM models. Seven core tables plus the eight Project Desk ledger tables.
 
 - jobs:        one unit of work. Records model/effort actually used + user rating.
 - schedules:   cron recipes that enqueue jobs.
@@ -9,6 +9,9 @@ ORM models. Seven tables.
 - task_turns:  individual turns (user, assistant, system) within a task.
 - notifications: outbox rows for owner DMs (Observability Phase 1, spec §3);
                written by the runner / CLI, delivered by the bot.
+- desk_*:      the Project Desk ledger (migration 009; spec-2026-12-02-project-desk
+               §5.3): managers, items, work_orders, deliveries, messages,
+               lessons, commits, events. Written ONLY through src/desk/store.py.
 
 Audit trail is JSONL files on disk, not a table. See src/audit_log.py.
 
@@ -28,11 +31,13 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     SmallInteger,
     String,
     Text,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -418,3 +423,243 @@ class Notification(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+
+
+# ── Project Desk ledger (migration 009) ─────────────────────────────────────
+# Spec: docs/superpowers/specs/2026-12-02-project-desk-design.md §5.3.
+# `desk_id` is a key of the repo-root `desk.yml`, not a foreign key: a desk
+# can cover several projects or none. Vocabularies (item kinds/statuses,
+# blocked_on, severities) live in src/desk/rules.py; these columns are plain
+# strings so a new value needs no migration. All SQL goes through
+# src/desk/store.py.
+
+_DESK_OPEN_ITEM = text(
+    "source_ref IS NOT NULL AND status NOT IN "
+    "('closed','cancelled','done','dismissed','approved')")
+_DESK_CURRENT_PM = text("status IN ('active','paused')")
+_DESK_UNANSWERED = text("author = 'owner' AND answered_at IS NULL")
+_DESK_HAS_DEDUPE = text("dedupe_key IS NOT NULL")
+
+
+def _partial_index(name: str, *cols: str, where, unique: bool) -> Index:
+    return Index(name, *cols, unique=unique, postgresql_where=where, sqlite_where=where)
+
+
+class DeskManager(Base):
+    """One project-manager generation for one desk. At most one row per desk
+    is `active` or `paused`; firing keeps the row and hires generation n+1."""
+
+    __tablename__ = "desk_managers"
+    __table_args__ = (
+        _partial_index("uq_desk_managers_current", "desk_id",
+                       where=_DESK_CURRENT_PM, unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(48), nullable=False)
+    persona: Mapped[str] = mapped_column(Text, nullable=False)
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    model: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    # ^ active | paused | fired
+    brief: Mapped[str | None] = mapped_column(Text, nullable=True)
+    playbook: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    fired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fire_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_intake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_standup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_retro_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failed_streak: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+
+
+class DeskItem(Base):
+    """A card: request, workstream, owner_action or proposal (`kind`)."""
+
+    __tablename__ = "desk_items"
+    __table_args__ = (
+        _partial_index("uq_desk_items_open_source", "desk_id", "source_ref",
+                       where=_DESK_OPEN_ITEM, unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)      # the owner's words (request)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    blocked_on: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    blocked_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    acceptance: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    plan: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    steps: Mapped[list | None] = mapped_column(JSON, nullable=True)    # owner_action: exact steps
+    question: Mapped[str | None] = mapped_column(Text, nullable=True)  # owner_action: exact question
+    answer: Mapped[str | None] = mapped_column(Text, nullable=True)    # the owner's answer
+    why: Mapped[str | None] = mapped_column(Text, nullable=True)
+    unblocks: Mapped[str | None] = mapped_column(Text, nullable=True)
+    effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    severity: Mapped[str] = mapped_column(String(8), nullable=False, default="normal")
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="pm")
+    # ^ owner | pm | tick | seed
+    source_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # ^ the primary source this card was verified against (file:line, ledger id, commit)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("desk_items.id", ondelete="SET NULL"), nullable=True
+    )
+    check_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # ^ the tick's answer, in words, to "delivered? if not, why?"
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unproductive_wakes: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    next_wake_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # ^ when a PM last verified this card against its source
+    created_by: Mapped[str] = mapped_column(String(48), nullable=False, default="pm")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DeskWorkOrder(Base):
+    """A unit of work under a request: worker job → evaluator → verdict (Phase 2)."""
+
+    __tablename__ = "desk_work_orders"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("desk_items.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    lane: Mapped[str] = mapped_column(String(16), nullable=False, default="claude")
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    brief: Mapped[str] = mapped_column(Text, nullable=False)
+    acceptance: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    evaluator: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    eval_focus: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued", index=True)
+    # ^ queued | running | evaluating | passed | failed | cancelled
+    round: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
+    max_rounds: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=2)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    eval_job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    job_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    verdict: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    findings: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    depends_on: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    cost_usd_list: Mapped[float | None] = mapped_column(Numeric(10, 4), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DeskDelivery(Base):
+    """Something that shipped: what, why (with the why's source), evidence."""
+
+    __tablename__ = "desk_deliveries"
+    __table_args__ = (
+        _partial_index("uq_desk_deliveries_dedupe", "desk_id", "dedupe_key",
+                       where=_DESK_HAS_DEDUPE, unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("desk_items.id", ondelete="SET NULL"), nullable=True
+    )
+    what: Mapped[str] = mapped_column(Text, nullable=False)
+    why: Mapped[str] = mapped_column(Text, nullable=False)
+    why_source: Mapped[str] = mapped_column(String(255), nullable=False)
+    # ^ where the "why" was read (CHANGELOG entry, commit, the owner's words) or "not recorded"
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)   # {commits, checks, url}
+    lanes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)      # request | loop | session
+    live: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    cost_usd_list: Mapped[float | None] = mapped_column(Numeric(10, 4), nullable=True)
+    feedback: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)   # +1 | -1
+    feedback_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    feedback_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dedupe_key: Mapped[str | None] = mapped_column(String(96), nullable=True)
+    delivered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DeskMessage(Base):
+    """One line of the owner ↔ PM chat for a desk."""
+
+    __tablename__ = "desk_messages"
+    __table_args__ = (
+        _partial_index("ix_desk_messages_unanswered", "desk_id", "created_at",
+                       where=_DESK_UNANSWERED, unique=False),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    author: Mapped[str] = mapped_column(String(8), nullable=False)       # owner | pm | system
+    manager_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    wake_attempts: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
+class DeskLesson(Base):
+    """Something a PM learned (Phase 3)."""
+
+    __tablename__ = "desk_lessons"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    manager_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(24), nullable=False)
+    pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DeskCommit(Base):
+    """A commit the collector read from a desk's repo."""
+
+    __tablename__ = "desk_commits"
+    __table_args__ = (
+        Index("uq_desk_commits_repo_sha", "repo", "sha", unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    repo: Mapped[str] = mapped_column(String(64), nullable=False)
+    sha: Mapped[str] = mapped_column(String(40), nullable=False)
+    author: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    subject: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    committed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    order_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DeskEvent(Base):
+    """Append-only record of every ledger write and every PM wake."""
+
+    __tablename__ = "desk_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    desk_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    actor: Mapped[str] = mapped_column(String(48), nullable=False)       # owner | pm:<name> | tick | system
+    event: Mapped[str] = mapped_column(String(48), nullable=False)
+    item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    order_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+

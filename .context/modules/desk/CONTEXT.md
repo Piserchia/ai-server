@@ -1,0 +1,125 @@
+# Desk module
+
+**Paths:** `src/desk/config.py`, `src/desk/rules.py`, `src/desk/store.py`, `src/desk/collector.py`, `src/desk/actions.py`, `src/desk/tools.py`, `src/desk/tick.py`, `src/desk/views.py`, `desk.yml`, `desk_app/`, `skills/pm/SKILL.md` — with `src/runner/mcp_desk.py` (the SDK adapter, runner module) and `src/gateway/desk_api.py` (the routes, gateway module).
+
+## Purpose
+
+The Project Desk: what the owner opens instead of terminals and markdown
+files. Per project ("desk") it shows what is being worked on, what is
+blocked, what shipped and why, and the short list of things only the owner
+can unblock; and it gives each desk a project-manager agent the owner can
+type to. Spec: `docs/superpowers/specs/2026-12-02-project-desk-design.md`
+(accepted 2026-12-02). Phase 1 plan:
+`docs/superpowers/plans/2026-12-02-project-desk-phase1.md`.
+
+Phase 1 ("See") is what exists: the ledger, the tick, the `pm` skill
+(intake, respond, standup) and the app. A PM cannot start work yet — work
+orders, workers and evaluators are Phase 2; lessons, scorecards and firing
+are Phase 3. The tables for both already exist (migration 009).
+
+## How it fits together
+
+```
+owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
+                                     │  reads/writes
+                                     ▼
+   pm job ──► desk MCP tools ──► desk_* tables (Postgres)  ◄── tick (runner, 60 s, no model)
+   (read-only session)                ▲                           │ git log → desk_commits
+                                      └── enqueue `pm` job ◄──────┘ re-wake / standup
+```
+
+- **Ledger** — eight `desk_*` tables (`src/models.py`, migration 009).
+  `desk_id` is a key of `desk.yml`, not a foreign key.
+- **`desk.yml`** — static facts per desk: projects, repos, skill prefixes,
+  documents to read first, PM name and voice, bench, launch cards.
+- **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
+  run, collects commits every 10 minutes, writes each open request's check
+  note in words, re-wakes a PM whose owner message went unanswered (3 tries),
+  wakes at most one standup per desk per 20 hours, and sends one Telegram
+  message (through the notification outbox) for urgent "Needs you" cards.
+- **PM** — one skill, `pm`, for every desk. Identity comes from the ledger
+  through `desk_brief`. Read-only (INV-20), workspace clone, its only write
+  channel is the `desk` MCP tools, scoped to the desk in its job payload.
+- **App** — build-less ES modules in `desk_app/`, served at `/desk`, polling
+  `/api/desk/*` every 8 seconds.
+
+A desk job is a job **the Desk itself created** (`created_by="desk"`) whose
+payload has a `desk` mapping:
+`{"project_slug": <primary, omitted for platform>, "desk": {"role": "pm", "desk_id": "<id>", "mode": "<intake|respond|standup>"}}`,
+`kind="pm"`. Both halves are required (`rules.is_desk_job(payload, created_by)`):
+the payload alone proves nothing, because any session holding the dispatch
+tool can write one. The runner does not escalate a desk job, sends no
+Telegram card for it and runs no learning extraction on it; its tools act on
+the desk its payload names. The dispatch MCP additionally refuses `kind="pm"`
+and strips a `desk` payload key.
+
+## Public interface
+
+- `config.load_desks(path=None) -> dict[str, DeskSpec]` (file order, cached per mtime), `get_desk(desk_id)`, `desk_for_job(kind, project_slug, desks) -> str` (project slug, else longest skill prefix, else `platform`). `DeskConfigError` names the desk and field.
+- `rules` (pure): vocabularies `ITEM_KINDS`, `ITEM_STATUSES`, `TERMINAL_STATUSES`, `BLOCKED_ON`, `SEVERITIES`, `PM_MODES`, `DESK_KINDS`; `validate_item`, `validate_status`, `validate_delivery` (return sentences); `check_note(item, now=, orders_enabled=, pm_active=)`; `board_column`, `needs_you_key`, `is_snoozed`, `is_open`, `default_status`; `parse_trailers`; `humanize_age`, `clip`; `may_system_wake`, `week_overhead_ok`; `is_desk_job(payload, created_by)`, `DESK_CREATED_BY`, `SHA_PREFIX`; `needs_alert(item, now)`, `alert_text(cards, base_url=)`, `ALERT_EVENT`.
+- `store` (all SQL; every function raises `LedgerUnavailable` when the tables are missing): `log_event`, `count_events`, `list_events`, `event_job_ids`, `alerted_item_ids`; `current_manager`, `list_managers`, `hire_manager`, `update_manager`; `create_item`, `open_item_by_source`, `upsert_item_by_source`, `update_item`, `get_item`, `list_items`, `set_check_notes`; `add_message`, `list_messages`, `get_messages`, `unanswered_owner_messages`, `mark_answered`, `bump_wake_attempts`; `add_delivery`, `get_delivery`, `list_deliveries`; `add_commits`, `list_commits`, `last_commit_at`, `commit_date`; read-only on `jobs`: `recent_jobs`, `pm_jobs_in_flight`, `latest_pm_jobs`, `desk_overhead_usd`; `counts_by_desk`.
+- `collector.collect_once(desks) -> {desk_id: inserted}`; `read_repo(repo) -> (commits, problem)` never raises; `pick_repo_path(repo)`.
+- `actions`: `enqueue_pm(desk_id, mode, *, source, note="", front=False) -> Job | None`; `post_owner_message(desk_id, body)`; `item_action(item_id, action, *, answer=None, days=None)` with `ITEM_ACTIONS = answer|done|snooze|dismiss|nudge|cancel|reopen`; `request_intake(desk_id)`; `ensure_managers(desks)`; `ensure_seed_cards(desks)`. `ActionRefused` / `NotFound` / `WakeFailed` carry the sentence the owner sees. A `pm` row whose queue push fails is cancelled at once (never left `queued`).
+- `tools`: `TOOL_SPECS` (`desk_brief`, `desk_item`, `desk_commits`, `desk_jobs`, `post_message`, `upsert_item`, `update_item`, `record_delivery`, `set_brief`); `call(name, job, args)` — the one entry point, always returns an MCP result; `job_desk(job, desks)`; `render(result)`.
+- `tick.desk_loop(shutdown)`; `tick_once(now, state)`; `standup_due(manager, last_activity_at=, now=)`.
+- `views` (pure): `card`, `delivery_card`, `message_out`, `manager_out`, `commit_out`, `job_out`, `build_fleet`, `build_home`, `build_project`, `build_item`.
+- Routes (`src/gateway/desk_api.py`): `GET /api/desk/home`, `GET /api/desk/fleet`, `GET /api/desk/projects/{desk}`, `GET|POST /api/desk/projects/{desk}/messages`, `POST /api/desk/projects/{desk}/manager/intake`, `GET /api/desk/items/{id}`, `POST /api/desk/items/{id}/actions`, `GET /api/desk/deliveries`, `GET /desk`, `GET /desk/{path}`, `GET /classic`.
+
+## Configuration
+
+| Setting (`.env`) | Default | Meaning |
+|---|---|---|
+| `DESK_ENABLED` | `1` | `0` = kill switch: the tick does nothing, every Desk POST answers 409, reads still work |
+| `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of desk sessions (kind `pm`) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
+| `DESK_SYSTEM_WAKES_PER_DAY` | `6` | Cap on tick-initiated wakes per desk per UTC day |
+| `DESK_ALERTS_ENABLED` | `1` | `0` = no Telegram message for urgent "Needs you" cards; nothing else changes |
+| `DESK_PUBLIC_URL` | empty | The dashboard's address as the owner opens it (e.g. `https://dashboard.example.com`). When set, an alert ends with a link to the card; when empty it says where to look |
+
+## Key rules
+
+- Only `store.py` touches `desk_*`. Only `rules.py` decides what a card may say.
+- A request is created only from an owner message (`upsert_item(kind="request", from_message=…)`); its `body` is the owner's words.
+- An owner action must carry all five things spec §5.9 lists: why, what it unblocks, steps or a question, effort, source. Closing one needs evidence — through `update_item` AND through `upsert_item`.
+- `upsert_item` on an existing open card is an update and obeys the same rules: it cannot change the card's kind, rewrite the owner's words, or change who raised it. `source_ref` is unique per card.
+- A list entry (step, plan line, criterion) over 500 characters is refused, never cut: a step can be a command the owner copies.
+- What a PM reads is data, not instructions (skill rule 7).
+- `DESK_ENABLED=0` stops the tick's wakes, the API's writes and the PM tools of a session already running.
+- The collector runs as a background task of the tick; no step waits for git.
+- A delivery's why needs a `why_source`, or both say `not recorded`.
+- A delivery is dated when it SHIPPED: the stated `delivered_at`, else the date of the collected commit named by `dedupe_key` or `evidence.commits`, else now only for an open request (`item_id`). A stated date with no time is a day, not midnight UTC: it becomes the named commit's own time when that commit is within a day of it, else 12:00 UTC. Anything else is refused, including an undated replay of a delivery already recorded; "now" is never a silent default for history.
+- One queued `pm` job per desk. A running one does not block a wake.
+- Every Desk POST must be `application/json` (415 otherwise): the cross-site request guard.
+- The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
+- The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
+- Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.
+- An open owner action of severity `high` is told to the owner by Telegram once, ever (`needs_you_alert` event per card); several share one message; two messages are at least ten minutes apart. Manager-written text in that message is made untappable (`rules._alert_plain`): format characters dropped, a zero-width space after EVERY `/ @ # $ .` (unconditional — Telegram deletes some characters before it looks for commands and links, so checking the neighbour is not enough). The only link is the Desk's own. "Told" means queued in the outbox (the mark carries `notice_id`); the ten-minute gap is per runner process.
+
+## Owner items (prepared, not done by any agent)
+
+Seeded as "Needs you" cards on the `platform` desk (`desk.yml`):
+
+1. **Cloudflare Access on the dashboard hostname** (spec §7 S4).
+2. **Two lines in `.context/org/ORG.md`** (S3; the file is owner-only): a
+   `Project Office` row in the division index, and one sentence after "as its
+   only mutation channel." saying project managers have one more, narrower
+   channel — the desk ledger, through the `desk` MCP tools.
+3. **Reload Caddy** so the narrowed apex `/api` proxy takes effect (a deploy
+   does not reload Caddy).
+
+Also the owner's: the one-time intake spend (S2) — each desk's first briefing
+is started from the Desk ("Brief <name>"), one long session each.
+
+## Dependencies
+
+- Uses: `src/config.py`, `src/db.py`, `src/models.py`, `src/audit_log.py`, `src/notify/outbox.py` (urgent-card message), `src/runner/quota.py` (pause state), `src/registry/models.py` (enabled providers, API only).
+- Used by: `src/runner/main.py` (`desk_loop`, `is_desk_job`), `src/runner/session.py` via `src/runner/mcp_desk.py`, `src/gateway/web.py` via `src/gateway/desk_api.py`.
+
+## Testing
+
+- Always on: `tests/test_desk_{config,rules,models,collector,actions,tools,tick,views,api,skill,app_static,fakes}.py`. Code above the store is tested against `tests/desk_fakes.FakeStore`; `test_desk_fakes.py` keeps its signatures equal to the real store's.
+- Opt-in Postgres round-trips: `tests/test_desk_store_pg.py` with `AI_SERVER_RUN_DB_TESTS=1` (see `skills/GOTCHAS.md` for the safe invocation).
+- The app in a real browser: `scripts/desk-demo-seed.py` → `scripts/desk-demo-server.py` → `node scripts/desk-drive.mjs` (see `skills/PATTERNS.md`).
+
+## Gotchas
+
+See `skills/GOTCHAS.md`.

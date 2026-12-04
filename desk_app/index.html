@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Desk</title>
+  <link rel="icon" href="/desk/icon.svg">
+  <link rel="stylesheet" href="/desk/styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the board</a>
+  <header class="top">
+    <a class="wordmark" href="#/">Desk</a>
+    <div id="fleet" class="fleet" aria-label="What can run right now"></div>
+  </header>
+  <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <main id="main" tabindex="-1"></main>
+  <div id="drawer"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">The Desk needs JavaScript turned on.</p></noscript>
+  <script type="module" src="/desk/app.js"></script>
+</body>
+</html>

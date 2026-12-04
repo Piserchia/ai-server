@@ -47,7 +47,7 @@ def test_revision_chain_walkable():
     from alembic.script import ScriptDirectory
     script = ScriptDirectory.from_config(_alembic_config())
     revs = list(script.walk_revisions())          # raises on a broken down_revision link
-    assert len(revs) >= 8, f"expected >=8 migrations, found {len(revs)}"
+    assert len(revs) >= 9, f"expected >=9 migrations, found {len(revs)}"
     # Exactly one base (down_revision is None).
     bases = [r.revision for r in revs if r.down_revision is None]
     assert len(bases) == 1, f"expected exactly one base migration, got {bases}"
@@ -180,12 +180,13 @@ def pre_007_engine():
         engine.dispose()
 
 
-def test_head_is_008_revising_007():
-    # Retargeted from "head is 007 revising 006" when Observability Phase 1
-    # (re-cut plan A1) landed 008 on top of the slice's 007.
+def test_head_is_009_revising_008():
+    # Retargeted from "head is 008 revising 007" when the Project Desk ledger
+    # (plan-2026-12-02-project-desk-phase1, Task 1) landed 009 on top of 008.
     from alembic.script import ScriptDirectory
     script = ScriptDirectory.from_config(_alembic_config())
-    assert script.get_current_head() == "008"
+    assert script.get_current_head() == "009"
+    assert script.get_revision("009").down_revision == "008"
     assert script.get_revision("008").down_revision == "007"
     assert script.get_revision("007").down_revision == "006"
 
@@ -619,8 +620,8 @@ def test_applied_history_ends_at_current_head():
     from alembic.script import ScriptDirectory
     script = ScriptDirectory.from_config(_alembic_config())
     history = _applied_history()
-    assert history[-1] == script.get_current_head() == "008"
-    assert history == ["001", "002", "003", "004", "005", "006", "007", "008"]
+    assert history[-1] == script.get_current_head() == "009"
+    assert history == ["001", "002", "003", "004", "005", "006", "007", "008", "009"]
 
 
 # ── Layer 1d (E8, 2026-10-29): the runner-startup check against the LIVE row ──
@@ -632,9 +633,9 @@ def test_applied_history_ends_at_current_head():
 
 def test_migration_gap_pure():
     from src.runner.main import migration_gap
-    msg = migration_gap("009", {"001", "002", "003", "004", "005", "006", "007", "008"})
-    assert msg and "009" in msg and "downgrade -1" in msg and "possible_bad_rollback" in msg
-    assert migration_gap("008", set(_disk_chain())) is None
+    msg = migration_gap("010", {"001", "002", "003", "004", "005", "006", "007", "008", "009"})
+    assert msg and "010" in msg and "downgrade -1" in msg and "possible_bad_rollback" in msg
+    assert migration_gap("009", set(_disk_chain())) is None
 
 
 @pytest.mark.parametrize("value", [None, "", "  "])
@@ -683,6 +684,11 @@ async def test_startup_check_exits_on_a_gap_and_boots_on_cannot_tell(monkeypatch
             v = self.value
             return type("R", (), {"scalar": lambda self_: v})()
 
+    # The check reads the scripts under settings.server_root; pin that to THIS
+    # checkout so the test compares the repo against itself. (Unpinned it read
+    # the production install's alembic/ whenever SERVER_ROOT pointed there —
+    # true of the dev .env — and failed for every migration not yet deployed.)
+    monkeypatch.setattr(main_mod.settings, "server_root", REPO)
     # The live row names a revision with no script → refuse.
     monkeypatch.setattr(main_mod, "async_session", _S("999"))
     with pytest.raises(SystemExit):
@@ -727,3 +733,51 @@ def test_configured_db_current_revision_has_a_script():
 
     current = asyncio.run(_current())
     assert current in set(_disk_chain()), f"alembic_version={current} has no script on disk"
+
+
+# ── Layer 1b: migration 009 (Project Desk ledger) round-trip on SQLite ──────
+#
+# 009 is additive: eight new `desk_*` tables, no change to an existing table,
+# so it round-trips on an EMPTY SQLite database.
+
+DESK_TABLES = {
+    "desk_managers", "desk_items", "desk_work_orders", "desk_deliveries",
+    "desk_messages", "desk_lessons", "desk_commits", "desk_events",
+}
+
+
+def _table_names(engine) -> set[str]:
+    from sqlalchemy import inspect
+    return set(inspect(engine).get_table_names())
+
+
+def test_009_round_trips_on_sqlite():
+    from sqlalchemy import create_engine, inspect
+    mod = _migration_module("009")
+    engine = create_engine("sqlite://")
+    try:
+        _run_migration(engine, mod.upgrade)
+        assert DESK_TABLES <= _table_names(engine)
+        item_cols = {c["name"] for c in inspect(engine).get_columns("desk_items")}
+        assert {"check_note", "source_ref", "snoozed_until"} <= item_cols
+        index_names = {
+            ix["name"] for t in DESK_TABLES for ix in inspect(engine).get_indexes(t)
+        }
+        assert {
+            "uq_desk_managers_current", "uq_desk_items_open_source",
+            "uq_desk_deliveries_dedupe", "uq_desk_commits_repo_sha",
+            "ix_desk_messages_unanswered",
+        } <= index_names
+        _run_migration(engine, mod.downgrade)
+        assert not DESK_TABLES & _table_names(engine)
+    finally:
+        engine.dispose()
+
+
+def test_009_touches_no_existing_table():
+    """Additive only (spec §5.3): the module never alters or drops a pre-009 table."""
+    import inspect as pyinspect
+    src = pyinspect.getsource(_migration_module("009"))
+    for forbidden in ("op.add_column", "op.alter_column", "op.drop_column",
+                      "op.drop_constraint", "op.execute"):
+        assert forbidden not in src, forbidden

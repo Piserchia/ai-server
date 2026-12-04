@@ -353,3 +353,87 @@ def test_govern_advances_open_to_research():
     assert "cycle advance --bucket <b> --to research" in _flat(body)
     for name in ("mm-research", "mm-bridge", "mm-architect", "mm-engineer", "mm-execute"):
         assert "--to research" not in _flat(_body(name)), f"{name} must not move open -> research"
+
+
+# --- mm-engineer turn budget + checkpoints (2026-12-02) ---------------------
+# Seven of seven mm-engineer runs (11-17 → 12-02) died at `max_turns: 100`
+# after 100–116 tool calls and 23–44 minutes — before any commit, long before
+# the skill's 70-minute seal. Nothing was pushed, so `cycle.json`'s attempt
+# counter never persisted, the 2-attempt cap never tripped, and mm-resume
+# re-dispatched the same stage every morning (~$13 a run, $0 of output).
+
+def test_engineer_turn_budget_fits_its_procedure():
+    """The engineer stage needs well over 100 assistant turns to reach its
+    evidence commit (measured 100–116 tool calls just to reach the gate).
+    The 70-minute seal and the 90-minute session cap are the intended
+    ceilings; the turn cap must sit above them, not below."""
+    fm = _frontmatter("mm-engineer")
+    assert fm.get("max_turns", 0) >= 150, (
+        f"mm-engineer max_turns={fm.get('max_turns')}: every run under 100 died "
+        "pre-commit; see skills/mm-engineer/SKILL.md gotchas 2026-12-02"
+    )
+
+
+def test_engineer_pushes_the_attempt_before_building():
+    """The attempt increment must survive a kill: `cycle.json` is committed
+    and pushed right after `mmcore cycle attempt` says OK, before the build
+    starts. Only then is `max_engineer_attempts_per_cycle` mechanical."""
+    flat = _flat(_body("mm-engineer"))
+    marker = "chore(<b>): engineer attempt"
+    assert marker in flat, "mm-engineer: no attempt-checkpoint commit after `cycle attempt`"
+    assert flat.index(marker) < flat.index("Build to the plan"), (
+        "mm-engineer: the attempt checkpoint must be pushed BEFORE the build starts"
+    )
+
+
+def test_engineer_pushes_the_build_before_validation():
+    """Checkpoint-before-validation (governor [system] #6 longterm / #7
+    shortterm): implementation + tests are committed and pushed once the
+    gate and the in-session review are green, BEFORE the first live
+    validation run. A kill then costs the run, never the build."""
+    flat = _flat(_body("mm-engineer"))
+    marker = "build checkpoint [mm-engineer]"
+    assert marker in flat, "mm-engineer: no build-checkpoint commit before validation"
+    assert flat.index(marker) < flat.index("deflated_sharpe("), (
+        "mm-engineer: the build checkpoint must be pushed BEFORE validate.py runs"
+    )
+
+
+# Two of the first four mm-report runs (10-31, 11-17) died at `max_turns: 40`;
+# the procedure is 48–53 tool calls, and the 11-17 run had the memo and every
+# ledger entry written when it died editing the CHANGELOG before its only
+# commit — the workspace deletion took all of it. The reporter now pushes the
+# memo commit before any housekeeping and reads spend from the runner's own
+# `jobs.cost_usd_list` stamp instead of re-pricing audit logs.
+
+
+def test_report_turn_budget_fits_its_procedure():
+    fm = _frontmatter("mm-report")
+    assert fm.get("max_turns", 0) >= 80, (
+        f"mm-report max_turns={fm.get('max_turns')}: ok runs report 49 turns and the "
+        f"capped runs died at 41; the 30-minute session_timeout is the seal, not the cap"
+    )
+
+
+def test_report_pushes_the_memo_before_housekeeping():
+    flat = _flat(_body("mm-report"))
+    i_memo = flat.find("**Memo commit")
+    assert i_memo > 0, "mm-report: step 8a `**Memo commit` is missing"
+    i_push = flat.find("git push origin main", i_memo)
+    i_house = flat.find("**Housekeeping commit")
+    assert i_house > 0, "mm-report: step 9 `**Housekeeping commit` is missing"
+    assert i_memo < i_push < i_house, (
+        "mm-report: the memo commit must be pushed before the housekeeping commit "
+        "(CHANGELOG/GOTCHAS) — a run that dies late must still have delivered the memo"
+    )
+    assert flat.find(".context/CHANGELOG.md", i_house) > 0, (
+        "mm-report: the CHANGELOG entry belongs to the housekeeping commit, after the memo push"
+    )
+
+
+def test_report_spend_comes_from_the_jobs_table():
+    body = _body("mm-report")
+    assert "cost_usd_list" in body, (
+        "mm-report: spend must come from jobs.cost_usd_list (the runner's list-rate stamp), "
+        "not from re-pricing audit `usage` dicts — that re-derivation cost a third of the turns"
+    )

@@ -50,6 +50,7 @@ from claude_agent_sdk import (
 from src import audit_log
 from src.config import settings
 from src.db import CHANNEL_JOB_DONE, CHANNEL_JOB_STREAM, async_session, redis
+from src.desk.rules import is_desk_job
 from src.models import Job, JobKind, Project
 from src.registry import models as models_registry
 from src.registry.skills import (
@@ -1435,8 +1436,9 @@ def _build_options(
         kwargs["hooks"] = guards.make_guard_hooks(str(job.id), guard_workspace)
 
     # ── MCP server injection ──────────────────────────────────────────
-    # Skills opt in via "needs-projects-mcp" / "needs-dispatch-mcp" tags
-    # in their SKILL.md frontmatter. Tags are the sole source of truth.
+    # Skills opt in via "needs-projects-mcp" / "needs-dispatch-mcp" /
+    # "needs-desk-mcp" tags in their SKILL.md frontmatter. Tags are the sole
+    # source of truth.
     mcp_servers: dict[str, Any] = {}
     skill_tags = skill_cfg.tags if skill_cfg else []
 
@@ -1448,6 +1450,12 @@ def _build_options(
         from src.runner.mcp_dispatch import create_server as create_dispatch_mcp
         # Pass the job so dispatched children inherit task_id/parent_job_id
         mcp_servers["dispatch"] = create_dispatch_mcp(job)
+
+    if "needs-desk-mcp" in skill_tags:
+        # Project Desk (2026-12-02): the pm skill's ledger tools, scoped to
+        # the desk named in THIS job's payload (src/desk/tools.py).
+        from src.runner import mcp_desk
+        mcp_servers["desk"] = mcp_desk.create_server(job)
 
     if mcp_servers:
         kwargs["mcp_servers"] = mcp_servers
@@ -1470,6 +1478,9 @@ def _build_options(
             ]
         if "dispatch" in mcp_servers:
             mcp_tool_names.append("mcp__dispatch__enqueue_job")
+        if "desk" in mcp_servers:
+            from src.runner import mcp_desk
+            mcp_tool_names += list(mcp_desk.TOOL_NAMES)
         missing = [t for t in mcp_tool_names if t not in tools]
         if missing:
             tools = [*tools, *missing]
@@ -1513,6 +1524,20 @@ def _build_options(
     kwargs["env"] = {**(kwargs.get("env") or {}), **claude_subprocess_env()}
 
     return ClaudeAgentOptions(**kwargs)
+
+
+def provisions_env_files(job: Any, *, is_anthropic: bool, deliv: Any) -> bool:
+    """Should this job's workspace clone get the project's manifest-declared
+    secret files (`delivery.env_files`)? Pure.
+
+    Yes for an Anthropic job on a project that declares some — the workers
+    that run the project need them. Never for a non-Anthropic executor, and
+    never for a Project Desk job: a project manager only reads, reads text
+    written by others, and writes steps the owner will copy, so it is the
+    last session that should hold broker keys."""
+    if not is_anthropic or deliv is None or not deliv.env_files:
+        return False
+    return not is_desk_job(getattr(job, "payload", None), getattr(job, "created_by", None))
 
 
 async def _project_slug(job: Job) -> str | None:
@@ -1674,8 +1699,10 @@ async def run_session(job: Job) -> dict[str, Any]:
             # NEVER for a non-Anthropic executor (plan §6; old spec §2.6):
             # its scrubbed env and Seatbelt are the containment, and a
             # vendor process must not find broker keys in its clone.
+            # Nor for a Project Desk job (2026-12-02): a project manager
+            # reads the project and never runs it.
             env_files_copied: list[str] = []
-            if is_anthropic and deliv is not None and deliv.env_files:
+            if provisions_env_files(job, is_anthropic=is_anthropic, deliv=deliv):
                 env_files_copied = workspaces.provision_env_files(
                     ws.path, canonical_cwd, deliv.env_files)
             if not is_anthropic:

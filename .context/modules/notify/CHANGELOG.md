@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-03 — New ops kind `desk_needs_you` (Project Desk urgent cards)
+
+**Agent task**: Project Desk — the Telegram message for urgent "Needs you" cards, pulled forward from phase 3 on the owner's decision of 2026-12-03.
+**Files changed**: `src/notify/outbox.py` — `desk_needs_you` added to `OPS_NOTICE_KINDS` (so it is delivered in both switch positions, like every out-of-band kind). `src/notify/telegram.py` — its header, `✋ needs you`.
+**Why**: `ops_alert`'s header reads `🚨 ops`, which is wrong for "a manager needs a decision from you". No schema change: `notice_kind` is a plain `varchar(32)`.
+**Side effects**: none for existing kinds. The producer is `src/desk/tick.py`; the body is built by `src/desk/rules.alert_text`.
+**Gotchas discovered**: Telegram makes `/commands`, `@names` and addresses in a plain-text message tappable, and a tapped command is sent to the bot as the owner. A producer that puts agent-written text in a notice must neutralise those first, unconditionally after every `/ @ # $ .` (`rules._alert_plain`; see the desk module's GOTCHAS for why a neighbour check is not enough).
+
 ## 2026-10-29 — `settings_override` header reads "observed", not "refused" (E1)
 
 **Agent task**: Observability Phase 1 Tier B E1 (independent review finding 2).

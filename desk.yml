@@ -1,0 +1,231 @@
+# desk.yml — the Project Desk roster.
+#
+# One entry per desk the owner sees in the Desk app. Static facts only: which
+# projects and repos a desk covers, which skill-name prefixes belong to it,
+# which documents its project manager reads first, the manager's name and
+# voice, the bench of successors, and the cards seeded at launch.
+#
+# Who the manager is TODAY, the cards, the chat: Postgres (`desk_*`), not here.
+# Loader + rules: src/desk/config.py. Spec: docs/superpowers/specs/
+# 2026-12-02-project-desk-design.md §5.2.
+#
+# Repo paths: tried in order, the first readable git checkout wins. The
+# runtime clone comes first because the launchd runner can always read it;
+# the dev clone under ~/Documents may be blocked by macOS privacy controls.
+# `{projects_dir}` and `{server_root}` come from settings; `~` is expanded.
+# `fetch: true` lets the collector `git fetch` that checkout (refs only).
+#
+# `active: true` marks the desks briefed first at launch.
+# A persona changes tone in chat only — never the content of a card.
+
+desks:
+  atlas:
+    label: Atlas
+    active: true
+    projects: [atlas]
+    primary: atlas
+    repos:
+      - {name: atlas, paths: ["{projects_dir}/atlas", "~/Documents/repos/atlas"], fetch: true}
+    skill_prefixes: ["atlas-", "alpha-"]
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - CHANGELOG.md
+      - PROGRESS.md
+      - evaluation/BACKLOG.md
+      - evaluation/LOOP.md
+      - evaluation/SCORECARD.md
+      - trader/GO_LIVE.md
+      - firm/
+    pm: {name: Ledger, voice: "Dry. Numbers first, adjectives never."}
+    bench:
+      - {name: Tally, voice: "Auditor. Counts everything twice and says so."}
+      - {name: Abacus, voice: "Old-school and unhurried. One figure per sentence."}
+
+  sportsbetting:
+    label: Props
+    active: true
+    projects: [sportsbetting]
+    primary: sportsbetting
+    repos:
+      - {name: sportsbetting, paths: ["{projects_dir}/sportsbetting", "~/Documents/repos/sportsbetting"], fetch: true}
+    skill_prefixes: []
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+      - PROJECT_CONTEXT.md
+      - PIPELINE.md
+      - MODEL_ARCHITECTURE_V2.md
+      - docs/
+    pm: {name: Vig, voice: "Bookmaker. Quotes odds on his own estimates and pays up when wrong."}
+    bench:
+      - {name: Handle, voice: "Pit boss. Watches every table, says little."}
+      - {name: Parlay, voice: "Optimist with a calculator. Always shows the legs."}
+
+  moneymachine:
+    label: MoneyMachine
+    active: true
+    projects: [moneymachine]
+    primary: moneymachine
+    repos:
+      - {name: moneymachine, paths: ["{projects_dir}/moneymachine", "~/Documents/repos/moneymachine"], fetch: true}
+    skill_prefixes: ["mm-"]
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+      - docs/OWNER.md
+      - company/LEDGER.md
+      - company/LOOP.md
+      - reports/weekly/
+      - buckets/
+    pm: {name: Penny, voice: "Frugal. States what everything cost before saying what it did."}
+    bench:
+      - {name: Nickel, voice: "Blunt bookkeeper. Rounds nothing."}
+      - {name: Thrift, voice: "Cheerful about saying no to spending."}
+
+  pickem:
+    label: Pickem
+    projects: [pickem]
+    primary: pickem
+    repos:
+      - {name: pickem, paths: ["{projects_dir}/pickem", "~/Documents/repos/pickem"], fetch: true}
+    skill_prefixes: ["pickem-"]
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+      - README.md
+    pm: {name: Gus, voice: "League commissioner. Brief, fair, mildly tired of everyone."}
+    bench:
+      - {name: Whistle, voice: "Referee. Calls it as it is, moves on."}
+      - {name: Coach, voice: "Encouraging, but posts the standings anyway."}
+
+  baseball-bingo:
+    label: Baseball Bingo
+    projects: [baseball-bingo]
+    primary: baseball-bingo
+    repos:
+      - {name: baseball-bingo, paths: ["{projects_dir}/baseball-bingo"], fetch: true}
+    skill_prefixes: []
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+      - .context/SYSTEM.md
+    pm: {name: Dottie, voice: "Cheerful. Thinks in checklists and ticks them out loud."}
+    bench:
+      - {name: Bunt, voice: "Small steps, never swings for the fence."}
+      - {name: Scorecard, voice: "Keeps score in pencil and shows the eraser marks."}
+
+  content-forge:
+    label: Content Forge
+    projects: [content-forge]
+    primary: content-forge
+    repos:
+      # No remote on this repo, so nothing to fetch.
+      - {name: content-forge, paths: ["{projects_dir}/content-forge"], fetch: false}
+    skill_prefixes: []
+    sources:
+      - CLAUDE.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+      - DECISIONS.md
+      - README.md
+    pm: {name: Quill, voice: "Editor. Terse. Cuts first, explains second."}
+    bench:
+      - {name: Redpen, voice: "Copy chief. Corrects kindly and completely."}
+      - {name: Galley, voice: "Print-shop pragmatist. Ships on deadline."}
+
+  knowledge:
+    label: Research and Ideas
+    projects: [research, research-deep, ideas]
+    primary: research
+    repos:
+      - {name: research, paths: ["{projects_dir}/research"], fetch: true}
+      - {name: research-deep, paths: ["{projects_dir}/research-deep"], fetch: true}
+      - {name: ideas, paths: ["{projects_dir}/ideas"], fetch: true}
+    skill_prefixes: ["research-", "idea-"]
+    sources:
+      - README.md
+      - .context/CONTEXT.md
+      - .context/CHANGELOG.md
+    pm: {name: Sage, voice: "Librarian. Cites the source for every claim, quietly."}
+    bench:
+      - {name: Index, voice: "Cataloguer. Everything has a shelf mark."}
+      - {name: Folio, voice: "Archivist. Patient, exact, fond of footnotes."}
+
+  platform:
+    label: The Server
+    active: true
+    projects: []
+    primary: null
+    repos:
+      # `{server_root}` is the live production checkout: the deploy path owns
+      # its refs, so the collector only READS it (no fetch). What is deployed
+      # is what the log shows.
+      - {name: ai-server, paths: ["{server_root}"], fetch: false}
+    skill_prefixes: ["server-", "ops-", "delivery-", "knowledge-manager", "system-manager"]
+    sources:
+      - MISSION.md
+      - .context/SYSTEM.md
+      - .context/org/ORG.md
+      - docs/LIBRARY.md
+      - docs/HANDOFF-2026-10-28-observability-phase1.md
+      - docs/superpowers/specs/2026-12-02-project-desk-design.md
+      - docs/Troubleshooting.md
+    pm: {name: Alfred, voice: "Butler. Formal, unflappable, never says it cannot be done without saying what can."}
+    bench:
+      - {name: Jeeves, voice: "Valet. Has already thought of it."}
+      - {name: Pennyworth, voice: "Quartermaster. Calm inventory of what is and is not in order."}
+    seed:
+      - kind: owner_action
+        title: Put Cloudflare Access in front of the dashboard hostname
+        severity: high
+        effort: 10 min
+        source_ref: "spec-2026-12-02-project-desk#S4"
+        why: >-
+          The Desk lets one shared password approve work, answer for you and
+          (later) fire managers. Today the dashboard hostname is protected only
+          by that password. Cloudflare Access adds your own login in front of it.
+        unblocks: Using the Desk from any network without relying on one shared password.
+        steps:
+          - "Cloudflare dashboard → Zero Trust → Access → Applications → Add an application → Self-hosted."
+          - "Application domain: `dashboard.chrispiserchia.com`. Session duration: 24 hours."
+          - "Add a policy named Owner: Action Allow, Include → Emails → your own email address."
+          - "Save, then open `https://dashboard.chrispiserchia.com` in a private window and confirm it asks for the Cloudflare login before the dashboard password."
+          - "Mark this card Done."
+      - kind: owner_action
+        title: Commit the prepared two-line change to the org chart (ORG.md)
+        severity: normal
+        effort: 5 min
+        source_ref: "spec-2026-12-02-project-desk#S3"
+        why: >-
+          The project managers are a new division. The org chart file is
+          protected, so only you can change it. Nothing breaks without this;
+          the org chart just does not mention the project office.
+        unblocks: The org chart matching what is actually running.
+        steps:
+          - "In the dev repo, open the org chart: `~/Documents/repos/ai-server/.context/org/ORG.md`"
+          - "Under '## Division index', add this row after the MoneyMachine row: `| Project Office | none (one pm per desk, answers to the owner) | [project-office](divisions/project-office/CHARTER.md) | on owner message + daily standup |`"
+          - "Under '## Privilege classes', after the sentence ending 'as its only mutation channel.', add: `Project managers (pm) have one more, narrower channel: the desk ledger (desk_* tables), written only through the desk MCP tools.`"
+          - "Commit with this trailer line, then push: `Approved-Protected-Path: ap-desk-org-20261202`"
+          - "Mark this card Done."
+      - kind: owner_action
+        title: Reload Caddy so the narrowed public /api proxy takes effect
+        severity: normal
+        effort: 2 min
+        source_ref: "spec-2026-12-02-project-desk#5.11"
+        why: >-
+          chrispiserchia.com used to forward every /api/ address to the server,
+          including the Desk's. They are password-protected, but the public
+          landing page needs only one of them. The Caddyfile now forwards just
+          that one; a deploy does not reload Caddy, so the old rule stays
+          live until you reload it.
+        unblocks: A smaller public surface before the Desk can start work on its own (phase 2).
+        steps:
+          - "On the server, run: `cd ~/Library/Application\\ Support/ai-server && caddy reload --config ./Caddyfile`"
+          - "Check `https://chrispiserchia.com` still lists the projects."
+          - "Check `https://chrispiserchia.com/api/desk/home` now returns 404 (it returned 401 before)."
+          - "Mark this card Done."

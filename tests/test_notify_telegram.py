@@ -394,3 +394,12 @@ class TestCli:
         nid, err, kw = failed[0]
         assert nid == row.id and err == "telegram 400: Bad Request: chat not found"
         assert kw["attempts_so_far"] == 1 and TOKEN not in err
+
+
+def test_a_desk_needs_you_notice_has_its_own_header():
+    from src.notify.outbox import OPS_NOTICE_KINDS, build_ops_notice
+    assert "desk_needs_you" in OPS_NOTICE_KINDS      # delivered in both switch positions
+    notice = build_ops_notice(kind="desk_needs_you", severity="warn",
+                              text="Atlas: Renew the key")
+    msg = render_telegram(notice, owner_chat_id=1)
+    assert msg.text.startswith("\u270b needs you") and "Atlas: Renew the key" in msg.text

@@ -29,6 +29,10 @@ if os.environ.get("AI_SERVER_RUN_DB_TESTS") != "1":
 
 import pytest
 
+# Opt-in Postgres fixtures for the Project Desk ledger (skip unless
+# AI_SERVER_RUN_DB_TESTS=1; they only ever touch an aiserver_desk_test_* database).
+from tests.desk_pg import pg_dsn, pg_ledger  # noqa: E402,F401
+
 try:
     import fakeredis.aioredis as _fakeredis_aio
     _HAVE_FAKEREDIS = True

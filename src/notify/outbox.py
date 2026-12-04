@@ -50,6 +50,7 @@ OPS_NOTICE_KINDS: frozenset[str] = frozenset({
     "settings_override",     # project-scope settings override observed — E1
     "credential_canary",     # daily canary — E10
     "provider_enforcement",  # the fail-closed registry refused a lane — reserved
+    "desk_needs_you",        # Project Desk: an urgent "Needs you" card — desk tick
 })
 NOTICE_KINDS: frozenset[str] = JOB_NOTICE_KINDS | TASK_NOTICE_KINDS | OPS_NOTICE_KINDS
 SEVERITIES: tuple[str, ...] = ("info", "warn", "critical")

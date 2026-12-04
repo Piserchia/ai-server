@@ -10,3 +10,11 @@
 - 2026-09-01 (build): swing/value books legitimately show zero positions
   (no open lots/theses) — book_coverage may warn; report it as the designed
   signal, not an error to fix.
+- 2026-12-02 (owner-delegated fix): 11/16 runs since 10-26 ended
+  `terminal_reason=max_turns` at the old cap of 25 — the three CLI steps had
+  landed every time; the lost part was the report, spent on `$DATABASE_URL`
+  (not exported into the shell; it lives in the clone's `.env`) and on
+  `firm.checks` columns that do not exist (`outcome`, `value`,
+  `limit_value` — the table is `day, check_name, status, details jsonb`).
+  Step 4 is now ONE call, `firm.cli status` (read-only; limits, persistence
+  and dark roles included); never hand-roll psql for verification.

@@ -1,0 +1,340 @@
+"""Things the owner or the tick does to the ledger: hire, wake a PM, post a
+message, act on a card."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from src.config import settings
+from src.db import QUEUE_JOBS
+from src.desk import actions
+from src.desk.actions import ActionRefused, NotFound
+from src.desk.config import load_desks
+from tests.desk_fakes import FakeStore
+
+REPO = Path(__file__).resolve().parent.parent
+DESKS = load_desks(REPO / "desk.yml")
+
+
+@pytest.fixture
+async def desk(monkeypatch, fake_redis):
+    fake = FakeStore()
+    monkeypatch.setattr(actions, "store", fake)
+    monkeypatch.setattr(actions, "async_session", fake.session_factory())
+    monkeypatch.setattr(actions, "redis", fake_redis)
+    monkeypatch.setattr(actions, "load_desks", lambda: DESKS)
+    monkeypatch.setattr(settings, "desk_enabled", True)
+    await fake.hire_manager("atlas", "Ledger", "dry")
+    await fake.hire_manager("platform", "Alfred", "butler")
+    fake.redis = fake_redis
+    return fake
+
+
+async def _queue(fake) -> list[str]:
+    return await fake.redis.lrange(QUEUE_JOBS, 0, -1)
+
+
+OWNER_ACTION = {"title": "Rotate the keys", "why": "leaked", "unblocks": "the deploy",
+                "steps": ["do it"], "effort": "5 min", "source_ref": "ctx:40"}
+
+
+# ── job shape ───────────────────────────────────────────────────────────────
+
+def test_pm_job_description_and_payload():
+    atlas = DESKS["atlas"]
+    assert actions.pm_job_description(atlas, "respond") == "desk=atlas mode=respond"
+    long = actions.pm_job_description(atlas, "respond", "x" * 900)
+    assert long.startswith("desk=atlas mode=respond — ") and len(long) <= 26 + 300
+    assert actions.pm_job_payload(atlas, "respond") == {
+        "project_slug": "atlas", "desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}}
+    assert actions.pm_job_payload(atlas, "standup", model="claude-sonnet-4-6")["model"] == (
+        "claude-sonnet-4-6")
+
+
+def test_payload_omits_project_slug_for_platform():
+    payload = actions.pm_job_payload(DESKS["platform"], "intake")
+    assert "project_slug" not in payload and payload["desk"]["desk_id"] == "platform"
+
+
+# ── enqueue_pm ──────────────────────────────────────────────────────────────
+
+async def test_enqueue_pm_creates_a_queued_desk_job(desk):
+    job = await actions.enqueue_pm("atlas", "respond", source="owner", note="hello")
+    assert job.kind == "pm" and job.status == "queued" and job.created_by == "desk"
+    assert job.origin_channel == "system" and job.origin_ref == "desk"
+    assert job.description == "desk=atlas mode=respond — hello"
+    assert await _queue(desk) == [str(job.id)]
+    assert desk.event_names("atlas") == ["pm_wake_owner"]
+    assert desk.events[0].job_id == job.id and desk.events[0].data == {"mode": "respond"}
+
+
+async def test_owner_message_enqueues_once(desk):
+    await desk.redis.rpush(QUEUE_JOBS, "someone-elses-job")
+    first = await actions.post_owner_message("atlas", "why did the build fail?")
+    second = await actions.post_owner_message("atlas", "and when is it fixed?")
+    assert [m.body for m in desk.messages] == [
+        "why did the build fail?", "and when is it fixed?"]
+    assert first.author == second.author == "owner"
+    pm_jobs = [j for j in desk.jobs if j.kind == "pm"]
+    assert len(pm_jobs) == 1
+    # at the FRONT of a queue that already held another job
+    assert await _queue(desk) == [str(pm_jobs[0].id), "someone-elses-job"]
+
+
+async def test_running_pm_does_not_block_a_new_wake(desk):
+    desk.add_job(status="running")
+    job = await actions.enqueue_pm("atlas", "respond", source="owner")
+    assert job is not None
+    # ... but a second one while that is queued is refused
+    assert await actions.enqueue_pm("atlas", "respond", source="owner") is None
+
+
+async def test_other_desks_job_does_not_block(desk):
+    desk.add_job(payload={"desk": {"role": "pm", "desk_id": "platform", "mode": "respond"}})
+    assert await actions.enqueue_pm("atlas", "respond", source="owner") is not None
+
+
+async def test_paused_manager_is_not_woken(desk):
+    manager = await desk.current_manager("atlas")
+    manager.status = "paused"
+    assert await actions.enqueue_pm("atlas", "respond", source="owner") is None
+    assert await _queue(desk) == []
+    # the owner's message is still kept
+    await actions.post_owner_message("atlas", "hello?")
+    assert len(desk.messages) == 1 and await _queue(desk) == []
+
+
+async def test_desk_without_a_manager_is_not_woken(desk):
+    assert await actions.enqueue_pm("pickem", "respond", source="owner") is None
+
+
+async def test_standup_runs_on_sonnet(desk):
+    job = await actions.enqueue_pm("atlas", "standup", source="system")
+    assert job.payload["model"] == "claude-sonnet-4-6"
+    assert desk.event_names("atlas") == ["pm_wake_system"]
+    assert await _queue(desk) == [str(job.id)]            # tail push, not front
+
+
+async def test_manager_model_override_wins(desk):
+    (await desk.current_manager("atlas")).model = "claude-opus-4-8"
+    job = await actions.enqueue_pm("atlas", "standup", source="system")
+    assert job.payload["model"] == "claude-opus-4-8"
+
+
+async def test_enqueue_pm_rejects_an_unknown_mode(desk):
+    with pytest.raises(ValueError, match="mode"):
+        await actions.enqueue_pm("atlas", "retro", source="system")
+
+
+async def test_enqueue_pm_when_disabled(desk, monkeypatch):
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    assert await actions.enqueue_pm("atlas", "respond", source="owner") is None
+
+
+# ── the queue is unreachable (review finding I3) ────────────────────────────
+
+class _DeadQueue:
+    async def lpush(self, *a):
+        raise ConnectionError("redis is down")
+
+    rpush = lpush
+
+
+async def test_a_failed_queue_push_does_not_leave_a_queued_row(desk, monkeypatch):
+    # A row left `queued` with no queue entry would count as "a PM job is
+    # waiting" forever: every later wake dropped, the desk mute until a restart.
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    with pytest.raises(actions.WakeFailed, match="queue"):
+        await actions.enqueue_pm("atlas", "respond", source="owner", front=True)
+    job = desk.jobs[-1]
+    assert job.status == "cancelled" and "queue" in job.error_message
+    assert job.completed_at is not None
+    assert await desk.pm_jobs_in_flight("atlas") == []
+    assert "pm_wake_owner" not in desk.event_names("atlas")
+
+
+async def test_an_owner_message_is_kept_when_the_wake_fails(desk, monkeypatch):
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    message = await actions.post_owner_message("atlas", "hello")     # no error to the owner
+    assert message.body == "hello" and [m.body for m in desk.messages] == ["hello"]
+    assert message.answered_at is None           # the tick will re-wake when the queue is back
+
+
+async def test_intake_tells_the_owner_when_the_wake_fails(desk, monkeypatch):
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    with pytest.raises(ActionRefused, match="queue"):
+        await actions.request_intake("atlas")
+
+
+# ── post_owner_message ──────────────────────────────────────────────────────
+
+async def test_post_refused_when_disabled(desk, monkeypatch):
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    with pytest.raises(ActionRefused, match=r"switched off \(DESK_ENABLED=0\)"):
+        await actions.post_owner_message("atlas", "hello")
+    assert desk.messages == []
+
+
+@pytest.mark.parametrize("body", ["", "   ", "x" * 8001])
+async def test_post_refuses_empty_or_huge(desk, body):
+    with pytest.raises(ActionRefused):
+        await actions.post_owner_message("atlas", body)
+    assert desk.messages == []
+
+
+async def test_post_to_unknown_desk(desk):
+    with pytest.raises(NotFound, match="no desk"):
+        await actions.post_owner_message("nope", "hello")
+
+
+# ── hiring and seeding ──────────────────────────────────────────────────────
+
+async def test_ensure_managers_hires_missing_only(desk):
+    hired = await actions.ensure_managers(DESKS)
+    assert sorted(hired) == sorted(set(DESKS) - {"atlas", "platform"})
+    names = {m.desk_id: m.name for m in desk.managers}
+    assert names["sportsbetting"] == "Vig" and names["knowledge"] == "Sage"
+    assert names["atlas"] == "Ledger"                    # untouched
+    assert await actions.ensure_managers(DESKS) == []    # idempotent
+    assert all(m.generation == 1 for m in desk.managers)
+
+
+async def test_ensure_managers_never_rehires_after_a_firing(desk):
+    manager = await desk.current_manager("atlas")
+    manager.status = "fired"
+    assert "atlas" not in await actions.ensure_managers(DESKS)
+    assert await desk.current_manager("atlas") is None
+
+
+async def test_ensure_seed_cards_idempotent(desk):
+    assert await actions.ensure_seed_cards(DESKS) == 3
+    assert await actions.ensure_seed_cards(DESKS) == 0
+    cards = [i for i in desk.items if i.desk_id == "platform"]
+    assert {c.kind for c in cards} == {"owner_action"}
+    assert {c.created_by for c in cards} == {"seed"} and {c.source for c in cards} == {"seed"}
+    access = next(c for c in cards if c.source_ref.endswith("#S4"))
+    assert access.severity == "high" and access.steps and access.why and access.effort
+
+
+async def test_seed_card_the_owner_closed_is_not_recreated(desk):
+    await actions.ensure_seed_cards(DESKS)
+    card = next(i for i in desk.items if i.source_ref.endswith("#S4"))
+    await actions.item_action(str(card.id), "done")
+    assert await actions.ensure_seed_cards(DESKS) == 0
+    assert len([i for i in desk.items if i.source_ref.endswith("#S4")]) == 1
+
+
+# ── item_action ─────────────────────────────────────────────────────────────
+
+async def test_answer_requires_text(desk):
+    card = await desk.create_item(
+        "atlas", "owner_action",
+        {"title": "Close B-0008?", "why": "w", "question": "Close it?", "source_ref": "r"},
+        created_by="pm:Ledger")
+    with pytest.raises(ActionRefused, match="answer"):
+        await actions.item_action(str(card.id), "answer", answer="  ")
+    done = await actions.item_action(str(card.id), "answer", answer="Yes, close it.")
+    assert done.status == "done" and done.answer == "Yes, close it." and done.closed_at
+    # the PM is told, in the chat, and woken at the front of the queue
+    assert desk.messages[-1].author == "owner" and desk.messages[-1].item_id == card.id
+    assert "Yes, close it." in desk.messages[-1].body
+    assert len(await _queue(desk)) == 1
+    assert "owner_answer" in desk.event_names("atlas")
+
+
+async def test_done_wakes_the_pm(desk):
+    card = await desk.create_item("atlas", "owner_action", OWNER_ACTION, created_by="pm")
+    done = await actions.item_action(str(card.id), "done")
+    assert done.status == "done"
+    assert desk.messages[-1].body == "Done: Rotate the keys"
+    assert len(await _queue(desk)) == 1
+
+
+async def test_snooze_bounds(desk):
+    card = await desk.create_item("atlas", "owner_action", OWNER_ACTION, created_by="pm")
+    before = datetime.now(timezone.utc)
+    snoozed = await actions.item_action(str(card.id), "snooze")
+    assert timedelta(days=2, hours=23) < snoozed.snoozed_until - before < timedelta(days=3, hours=1)
+    assert snoozed.status == "open" and await _queue(desk) == []
+    await actions.item_action(str(card.id), "snooze", days=30)
+    for bad in (0, 31, -1):
+        with pytest.raises(ActionRefused, match="1 to 30"):
+            await actions.item_action(str(card.id), "snooze", days=bad)
+
+
+async def test_nudge_posts_a_message_and_wakes(desk):
+    request = await desk.create_item("atlas", "request", {"title": "Add a chart"},
+                                     created_by="owner")
+    await actions.item_action(str(request.id), "nudge")
+    assert desk.messages[-1].body == "Nudge: Add a chart — where does this stand?"
+    assert desk.messages[-1].item_id == request.id
+    assert len(await _queue(desk)) == 1
+
+
+async def test_cancel_and_reopen(desk):
+    request = await desk.create_item("atlas", "request", {"title": "Add a chart"},
+                                     created_by="owner")
+    cancelled = await actions.item_action(str(request.id), "cancel")
+    assert cancelled.status == "cancelled" and cancelled.closed_at
+    with pytest.raises(ActionRefused, match="already cancelled"):
+        await actions.item_action(str(request.id), "cancel")
+    reopened = await actions.item_action(str(request.id), "reopen")
+    assert reopened.status == "open" and reopened.closed_at is None
+    with pytest.raises(ActionRefused, match="still open"):
+        await actions.item_action(str(request.id), "reopen")
+
+
+@pytest.mark.parametrize("kind, action, allowed", [
+    ("owner_action", "answer", True), ("owner_action", "done", True),
+    ("owner_action", "snooze", True), ("owner_action", "dismiss", True),
+    ("owner_action", "nudge", False), ("owner_action", "cancel", False),
+    ("request", "answer", False), ("request", "done", False),
+    ("request", "snooze", False), ("request", "dismiss", False),
+    ("request", "nudge", True), ("request", "cancel", True),
+    ("workstream", "nudge", True), ("workstream", "cancel", False),
+    ("workstream", "dismiss", False),
+    ("proposal", "dismiss", True), ("proposal", "done", False), ("proposal", "nudge", False),
+])
+async def test_action_kind_matrix(desk, kind, action, allowed):
+    fields = dict(OWNER_ACTION) if kind == "owner_action" else {"title": "T"}
+    item = await desk.create_item("atlas", kind, fields, created_by="pm")
+    kwargs = {"answer": "ok"} if action == "answer" else {}
+    if allowed:
+        await actions.item_action(str(item.id), action, **kwargs)
+    else:
+        with pytest.raises(ActionRefused, match="is not available for"):
+            await actions.item_action(str(item.id), action, **kwargs)
+
+
+async def test_item_action_unknowns(desk):
+    with pytest.raises(NotFound):
+        await actions.item_action("7f0e2a52-0000-4000-8000-000000000000", "done")
+    with pytest.raises(NotFound):
+        await actions.item_action("not-a-uuid", "done")
+    item = await desk.create_item("atlas", "request", {"title": "T"}, created_by="owner")
+    with pytest.raises(ActionRefused, match="unknown action"):
+        await actions.item_action(str(item.id), "explode")
+
+
+async def test_item_action_refused_when_disabled(desk, monkeypatch):
+    item = await desk.create_item("atlas", "request", {"title": "T"}, created_by="owner")
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    with pytest.raises(ActionRefused, match="switched off"):
+        await actions.item_action(str(item.id), "cancel")
+    assert item.status == "open"
+
+
+# ── request_intake ──────────────────────────────────────────────────────────
+
+async def test_request_intake(desk):
+    job = await actions.request_intake("atlas")
+    assert job.payload["desk"]["mode"] == "intake" and "model" not in job.payload
+    with pytest.raises(ActionRefused, match="Ledger is already working"):
+        await actions.request_intake("atlas")
+    with pytest.raises(NotFound):
+        await actions.request_intake("nope")
+    with pytest.raises(ActionRefused, match="no manager"):
+        await actions.request_intake("pickem")
