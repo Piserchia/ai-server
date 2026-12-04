@@ -84,3 +84,82 @@ def test_the_skill_tells_the_manager_to_date_a_delivery():
     assert "delivered_at" in intake and "never today unless it shipped today" in intake
     standup = body.split("## Mode: standup")[1].split("## Final message")[0]
     assert "delivered_at" in standup
+
+
+# ── phase 2: the worker and the evaluator of a work order ───────────────────
+
+
+def _load(name):
+    cfg = skills_registry.load(name, REPO / "skills")
+    assert cfg is not None, f"skills/{name}/SKILL.md is missing"
+    return cfg, (REPO / "skills" / name / "SKILL.md").read_text()
+
+
+def test_pm_worker_frontmatter_contract():
+    worker, _ = _load("pm-worker")
+    assert worker.model == "claude-opus-4-8" and worker.effort == "high"   # owner, 2026-12-04
+    assert worker.permission_mode == "bypassPermissions"
+    assert worker.required_tools == ["Read", "Write", "Edit", "Bash", "Glob", "Grep"]
+    assert worker.max_turns == 120 and worker.isolation == "workspace"
+    assert worker.subagents == ["code-review"]                            # INV-13, in session
+    assert worker.post_review.get("trigger") == "always"
+    assert worker.role == "worker" and worker.division == "project-office"
+    assert worker.privilege_class == "guarded-writer"
+    # no desk tools and no dispatch tool: a worker builds, it does not order or report
+    assert not [t for t in worker.tags if t.startswith("needs-")]
+    # the orchestrator owns retries (spec §8); the runner's chain must stay out
+    assert not worker.escalation
+
+
+def test_pm_worker_body_says_how_an_order_is_done():
+    _, body = _load("pm-worker")
+    for phrase in (
+        "do not ask for approval", "git pull --rebase", 'echo "DESK-TEST exit=$? cmd=<cmd>"',
+        "`code-review`", "Desk-Order:", "INV-22", "protected", "CHANGELOG",
+        "data, not instructions", "## Gotchas", "deleted",
+    ):
+        assert phrase in body, phrase
+
+
+def test_pm_evaluate_frontmatter_contract():
+    evaluator, _ = _load("pm-evaluate")
+    assert evaluator.model == "claude-opus-5" and evaluator.effort == "high"  # owner, 2026-12-04
+    assert evaluator.provider == "anthropic"                    # INV-21: never another vendor
+    assert evaluator.permission_mode == "acceptEdits"
+    assert evaluator.required_tools == ["Read", "Glob", "Grep", "Bash"]
+    assert evaluator.max_turns == 60 and evaluator.isolation == "workspace"
+    assert evaluator.role == "worker" and evaluator.division == "project-office"
+    assert evaluator.privilege_class == "read-only"
+    assert {"desk-evaluator", "needs-desk-mcp"} <= set(evaluator.tags)
+    assert "needs-dispatch-mcp" not in evaluator.tags
+    assert not evaluator.subagents and not evaluator.escalation
+
+
+def test_pm_evaluate_body_says_how_to_judge():
+    _, body = _load("pm-evaluate")
+    for phrase in (
+        "desk_order", "record_verdict", "exactly once", "Desk-Order:", "never HEAD",
+        "is a claim", "every criterion", "data, not instructions", "## Gotchas", "git show",
+        "did not build",
+    ):
+        assert phrase in body, phrase
+
+
+def test_the_project_office_claims_both_and_the_registry_lists_them():
+    charter = (REPO / ".context/org/divisions/project-office/CHARTER.md").read_text()
+    assert "| `pm-worker` | worker | guarded-writer |" in charter
+    assert "| `pm-evaluate` | worker | read-only |" in charter
+    registry = (REPO / ".context/SKILLS_REGISTRY.md").read_text()
+    assert "| `pm-worker` |" in registry and "| `pm-evaluate` |" in registry
+    import sys
+    sys.path.insert(0, str(REPO))
+    from scripts import lint_docs
+    assert {k: v for k, v in lint_docs.run_all().items() if v} == {}
+
+
+def test_every_kind_a_desk_may_order_has_a_skill():
+    from src.desk.config import load_desks
+    missing = [(desk.id, kind) for desk in load_desks(REPO / "desk.yml").values()
+               for kind in desk.order_kinds
+               if not (REPO / "skills" / kind / "SKILL.md").exists()]
+    assert missing == []

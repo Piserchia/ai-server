@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 5: the `pm-worker` and `pm-evaluate` skills
+
+**Agent task**: Project Desk phase 2, plan task 5.
+**Files changed**: `skills/pm-worker/SKILL.md`, `skills/pm-evaluate/SKILL.md` (new), `.context/SKILLS_REGISTRY.md`, `.context/org/divisions/project-office/CHARTER.md`, `tests/test_desk_skill.py`.
+**Why**: `app-patch` stops to wait for the owner's approval in a Telegram thread, which a desk order cannot give; `pm-worker` treats the order's brief as the approved plan. The evaluator is a separate, read-only session on the strongest model (owner, 2026-12-04: "Opus 4.8 builds, Opus 5 checks").
+**Side effects**: none until the tick starts order jobs (task 7). `pm-worker` declares no `escalation`: the orchestrator owns retries.
+**Gotchas discovered**: the lint's `role_privileges` check compares the charter row's Role and Privilege cells with the frontmatter, so a skill and its charter row must be written together.
+
 ## 2026-12-04 — Phase 2, task 4: order jobs — who they are and what they are told
 
 **Agent task**: Project Desk phase 2, plan task 4.
