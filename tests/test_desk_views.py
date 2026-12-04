@@ -276,3 +276,58 @@ def test_delivery_card_carries_the_owners_feedback():
     out = views.delivery_card(_delivery(feedback=-1, feedback_note="wrong week"), NOW)
     assert out["feedback"] == -1 and out["feedback_note"] == "wrong week"
     assert views.delivery_card(_delivery(), NOW)["feedback"] is None
+
+
+# ── suggestion cards (plan 2026-12-04, task A4) ─────────────────────────────
+
+
+def _suggestion(**over):
+    base = dict(kind="proposal", title="Redeploy Atlas onto the code already on master",
+                why="Production still serves October's code.",
+                plan=["Open one deploy order for atlas", "Check the two health gates"],
+                effort="one deploy, about ten minutes", unblocks="the momentum page",
+                source="pm", created_by="pm:Ledger", created_at=NOW - timedelta(hours=5))
+    base.update(over)
+    return _item(**base)
+
+
+def test_a_suggestion_card_says_what_why_how_and_how_big():
+    item = _suggestion()
+    out = views.suggestion_card(item, NOW, desk=DESKS["atlas"], manager=_manager())
+    assert out == {
+        "id": str(item.id), "desk_id": "atlas", "desk_label": "Atlas", "manager": "Ledger",
+        "title": item.title, "why": item.why, "plan": item.plan, "effort": item.effort,
+        "unblocks": item.unblocks, "age": views._age(item.created_at, NOW)}
+    json.dumps(out)
+    bare = views.suggestion_card(_suggestion(plan=None, unblocks=None), NOW,
+                                 desk=None, manager=None)
+    assert bare["plan"] == [] and bare["desk_label"] == "atlas" and bare["manager"] is None
+
+
+def test_the_project_page_lists_its_open_suggestions_and_nothing_else_shows_them():
+    mine = _suggestion()
+    items = [mine, _suggestion(title="approved", status="approved"),
+             _suggestion(title="dismissed", status="dismissed"),
+             _item(title="act", kind="owner_action"), _item(title="open request")]
+    project = views.build_project(
+        desk=DESKS["atlas"], manager=_manager(), items=items, deliveries=[], messages=[],
+        commits=[], jobs=[], problems=[], pm_busy=False, now=NOW)
+    assert [s["title"] for s in project["suggests"]] == [mine.title]
+    assert project["suggests"][0]["manager"] == "Ledger"
+    shown_elsewhere = [c["title"] for c in project["needs_you"] + project["working"]
+                       + project["blocked"]]
+    assert mine.title not in shown_elsewhere and "approved" not in shown_elsewhere
+
+
+def test_home_lists_every_desks_open_suggestions_newest_first():
+    old = _suggestion(title="older", created_at=NOW - timedelta(days=3))
+    new = _suggestion(title="newer", desk_id="platform", created_at=NOW - timedelta(hours=1))
+    closed = _suggestion(title="closed", status="dismissed")
+    home = views.build_home(
+        desks=DESKS, managers=[_manager(), _manager(desk_id="platform", name="Alfred")],
+        needs_you=[], suggestions=[old, closed, new], counts={}, fleet=FLEET, now=NOW)
+    assert [(s["title"], s["desk_label"], s["manager"]) for s in home["suggests"]] == [
+        ("newer", "The Server", "Alfred"), ("older", "Atlas", "Ledger")]
+    rows = {d["id"]: d for d in home["desks"]}
+    assert rows["atlas"]["suggests"] == 1 and rows["platform"]["suggests"] == 1
+    assert rows["pickem"]["suggests"] == 0

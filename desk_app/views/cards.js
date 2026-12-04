@@ -148,6 +148,62 @@ export function needsYouList(cards, state, ctx, showDesk) {
   return el("ul", { class: "slips" }, cards.map((c) => slip(c, state, ctx, showDesk)));
 }
 
+// ── Suggestions ────────────────────────────────────────────────────────────
+
+// Work a manager offers to do itself. Two answers, both yours: Approve (the
+// manager is told in the chat and carries it out like any request) or Dismiss
+// (with a reason if you care to give one; the manager is shown it).
+function suggestion(card, state, ctx, showDesk) {
+  const key = `sg:${card.id}`;
+  let foot;
+  if (state.expanded.has(key)) {
+    const box = el("textarea", { class: "answer-box", rows: "2",
+      "aria-label": "Why not? (optional)",
+      onInput: () => state.drafts.set(key, box.value) });
+    box.value = state.drafts.get(key) || "";
+    box.placeholder = "Why not? (optional)";
+    const confirm = el("button", { class: "btn btn-ink btn-small", type: "button" },
+      "Dismiss it");
+    confirm.addEventListener("click", () => act(confirm, async () => {
+      await itemAction(ctx, card.id, { action: "dismiss", answer: box.value });
+      state.drafts.delete(key);
+      state.expanded.delete(key);
+    }, "Dismissed"));
+    const keep = el("button", { class: "btn btn-quiet btn-small", type: "button",
+      onClick: () => { state.expanded.delete(key); ctx.redraw(); } }, "Keep it");
+    foot = el("div", { class: "feedback" }, box,
+      el("div", { class: "row-actions" }, confirm, keep));
+  } else {
+    const approve = el("button", { class: "btn btn-ink btn-small", type: "button" },
+      "Approve");
+    approve.addEventListener("click", () => act(approve,
+      () => itemAction(ctx, card.id, { action: "approve" }),
+      card.manager ? `Approved. ${card.manager} is on it.` : "Approved."));
+    const dismiss = el("button", { class: "btn btn-quiet btn-small", type: "button",
+      onClick: () => { state.expanded.add(key); ctx.redraw(); } }, "Dismiss");
+    foot = el("div", { class: "row-actions" }, approve, dismiss);
+  }
+  const plan = card.plan && card.plan.length
+    ? el("div", { class: "field" },
+      el("div", { class: "field-label" }, "The plan"),
+      el("ol", { class: "suggest-plan" }, card.plan.map((line) => el("li", {}, line))))
+    : null;
+  return el("li", { class: "suggest" },
+    el("div", { class: "suggest-head" },
+      showDesk ? el("span", { class: "slip-desk" }, card.desk_label) : null,
+      el("span", { class: "suggest-title" }, card.title),
+      card.effort ? el("span", { class: "slip-effort" }, card.effort) : null),
+    card.why ? el("p", { class: "suggest-why" }, card.why) : null,
+    plan,
+    labelled("What it unblocks", card.unblocks),
+    foot);
+}
+
+export function suggestionList(cards, state, ctx, showDesk) {
+  return el("ul", { class: "suggests" },
+    cards.map((c) => suggestion(c, state, ctx, showDesk)));
+}
+
 // ── Board ──────────────────────────────────────────────────────────────────
 
 const BLOCKED_WORDS = {

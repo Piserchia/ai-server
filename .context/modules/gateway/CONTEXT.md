@@ -89,7 +89,8 @@ the single enqueue/cancel/lookup helper.
 - `GET /api/desk/projects/{desk}` — manager, needs-you, working / blocked / delivered, chat, activity (commits, jobs).
 - `GET|POST /api/desk/projects/{desk}/messages` — the chat; POST `{body}` stores the owner's message and wakes the PM at the front of the queue.
 - `GET /api/desk/items/{id}` — one card; for a request also its work orders (`views.order_out`) and what its workers have cost against its limit.
-- `POST /api/desk/items/{id}/actions` — `{action}` one of `answer|done|snooze|dismiss|nudge|cancel|reopen|approve`. `approve` exists only on the two cards the Desk itself raises (a spend question, a deploy question) and is the owner's alone.
+- `GET /api/desk/home` and `GET /api/desk/projects/{desk}` carry `suggests`: the open suggestion cards (kind `proposal`: what a manager offers to do itself), each with title, why, plan, effort, unblocks and the manager's name.
+- `POST /api/desk/items/{id}/actions` — `{action}` one of `answer|done|snooze|dismiss|nudge|cancel|reopen|approve`. On a suggestion only `approve` and `dismiss` exist (`dismiss` takes an optional `answer`: why not). `approve` exists only on the two cards the Desk itself raises (a spend question, a deploy question) and is the owner's alone.
 - `POST /api/desk/deliveries/{id}/feedback` — `{value: 1|-1, note?}`: good closes the delivered request; not right reopens it and tells the manager.
 - `POST /api/desk/projects/{desk}/manager/intake` — the owner starts a first (or repeat) briefing.
 - `GET /api/desk/items/{id}`; `POST /api/desk/items/{id}/actions` `{action, answer?, days?}` with `answer|done|snooze|dismiss|nudge|cancel|reopen`.

@@ -1,8 +1,9 @@
-// Home: the in-tray ("Needs you") on top, then one line per project.
+// Home: the in-tray ("Needs you") on top, what the managers suggest doing
+// themselves under it, then one line per project.
 
 import { get, post } from "../api.js";
 import { act, el, isEditing, memo, plural, replace, spell } from "../ui.js";
-import { needsYouList } from "./cards.js";
+import { needsYouList, suggestionList } from "./cards.js";
 
 function headline(count) {
   if (count === 0) return "Nothing needs you.";
@@ -30,10 +31,28 @@ export function mount(root, params, ctx) {
   let last = null;
 
   const tray = el("section", { class: "tray", "aria-labelledby": "tray-title" });
+  const suggests = el("section", { class: "suggest-tray", "aria-labelledby": "suggest-title" });
+  suggests.hidden = true;
   const projects = el("section", { class: "projects", "aria-labelledby": "projects-title" });
-  replace(root, tray, projects);
+  replace(root, tray, suggests, projects);
 
   const cardCtx = { refreshNow: ctx.refreshNow, redraw: () => drawTray(true) };
+  const suggestCtx = { refreshNow: ctx.refreshNow, redraw: () => drawSuggests(true) };
+
+  function drawSuggests(force) {
+    if (!last) return;
+    const cards = last.suggests || [];
+    if (!force && (isEditing(suggests) || !changed("suggests", cards))) return;
+    suggests.hidden = !cards.length;
+    replace(suggests,
+      el("h2", { id: "suggest-title", class: "suggest-heading" },
+        `${spell(cards.length)} ${plural(cards.length, "suggestion", "suggestions")} `
+        + "from your managers"),
+      el("p", { class: "fine" },
+        "Work a manager can do itself. Approve and it is carried out and checked like "
+        + "any request; dismiss and it goes away."),
+      suggestionList(cards, state, suggestCtx, true));
+  }
 
   function drawTray(force) {
     if (!last) return;
@@ -105,6 +124,7 @@ export function mount(root, params, ctx) {
       last = await get("/api/desk/home");
       ctx.showFleet(last.fleet);
       drawTray(false);
+      drawSuggests(false);
       drawProjects(false);
     },
     unmount() {},

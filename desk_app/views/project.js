@@ -3,7 +3,7 @@
 
 import { get, post } from "../api.js";
 import { act, clock, el, isEditing, memo, money, plural, replace } from "../ui.js";
-import { deliveryCard, needsYouList, workCard } from "./cards.js";
+import { deliveryCard, needsYouList, suggestionList, workCard } from "./cards.js";
 import { openItem } from "./item.js";
 
 function column(title, empty, cards) {
@@ -24,6 +24,8 @@ export function mount(root, params, ctx) {
 
   const head = el("header", { class: "project-head" });
   const needs = el("section", { class: "project-needs" });
+  const suggests = el("section", { class: "suggest-tray", "aria-label": "Suggestions" });
+  suggests.hidden = true;
   const board = el("section", { class: "board", "aria-label": "Board" });
   const activity = el("section", { class: "activity", "aria-label": "Activity" });
   const messages = el("ol", { class: "msgs" });
@@ -38,10 +40,11 @@ export function mount(root, params, ctx) {
 
   replace(root,
     el("div", { class: "project" },
-      el("div", { class: "project-main" }, head, needs, board, activity),
+      el("div", { class: "project-main" }, head, needs, suggests, board, activity),
       chat));
 
   const cardCtx = { refreshNow: ctx.refreshNow, redraw: () => drawNeeds(true) };
+  const suggestCtx = { refreshNow: ctx.refreshNow, redraw: () => drawSuggests(true) };
   const boardCtx = { refreshNow: ctx.refreshNow, redraw: () => drawBoard(true) };
   const showItem = (id) => ctx.navigate(`#/p/${desk}/i/${id}`);
 
@@ -94,6 +97,16 @@ export function mount(root, params, ctx) {
   }
 
   // ── needs you / board / activity ──────────────────────────────────────────
+
+  function drawSuggests(force) {
+    const cards = last.suggests || [];
+    if (!force && (isEditing(suggests) || !changed("suggests", cards))) return;
+    suggests.hidden = !cards.length;
+    const who = last.pm ? last.pm.name : "The manager";
+    replace(suggests,
+      el("h2", { class: "suggest-heading" }, `${who} suggests`),
+      suggestionList(cards, state, suggestCtx, false));
+  }
 
   function drawNeeds(force) {
     const data = { cards: last.needs_you, snoozed: last.snoozed_count };
@@ -237,6 +250,7 @@ export function mount(root, params, ctx) {
       document.title = `${last.desk.label} on the Desk`;
       drawHead(false);
       drawNeeds(false);
+      drawSuggests(false);
       drawBoard();
       drawActivity();
       drawChat();

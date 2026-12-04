@@ -199,10 +199,33 @@ def _needs_you(items: Iterable[Any], now: datetime) -> list[Any]:
     return sorted(live, key=rules.needs_you_key)
 
 
+def suggestion_card(item: Any, now: datetime, *, desk: DeskSpec | None,
+                    manager: Any) -> dict[str, Any]:
+    """A suggestion (card kind `proposal`) as the app shows it: what the
+    manager would do, why, how, and how big — with Approve and Dismiss."""
+    return {
+        "id": str(item.id), "desk_id": item.desk_id,
+        "desk_label": desk.label if desk is not None else item.desk_id,
+        "manager": getattr(manager, "name", None),
+        "title": item.title, "why": item.why, "plan": list(item.plan or []),
+        "effort": item.effort, "unblocks": item.unblocks,
+        "age": _age(item.created_at, now),
+    }
+
+
+def _open_suggestions(items: Iterable[Any]) -> list[Any]:
+    live = [i for i in items if i.kind == "proposal" and rules.is_open(i.status)]
+    return sorted(live, key=lambda i: i.created_at, reverse=True)
+
+
 def build_home(*, desks: Mapping[str, DeskSpec], managers: Iterable[Any],
                needs_you: Iterable[Any], counts: Mapping[str, Mapping[str, Any]],
-               fleet: dict[str, Any], now: datetime) -> dict[str, Any]:
+               fleet: dict[str, Any], now: datetime,
+               suggestions: Iterable[Any] = ()) -> dict[str, Any]:
     by_desk = {m.desk_id: m for m in managers}
+    suggests = [suggestion_card(i, now, desk=desks.get(i.desk_id),
+                                manager=by_desk.get(i.desk_id))
+                for i in _open_suggestions(suggestions)]
     cards = []
     for item in _needs_you(needs_you, now):
         desk = desks.get(item.desk_id)
@@ -220,8 +243,10 @@ def build_home(*, desks: Mapping[str, DeskSpec], managers: Iterable[Any],
             "shipped_7d": int(count.get("shipped", 0)),
             "last_shipped_at": _iso(last), "last_shipped_age": _age(last, now),
             "needs_you": sum(1 for c in cards if c["desk_id"] == desk.id),
+            "suggests": sum(1 for s in suggests if s["desk_id"] == desk.id),
         })
-    return {"fleet": fleet, "needs_you": cards, "desks": rows, "generated_at": _iso(now)}
+    return {"fleet": fleet, "needs_you": cards, "suggests": suggests, "desks": rows,
+            "generated_at": _iso(now)}
 
 
 def _collector_problems(events: Iterable[Any], now: datetime) -> list[dict[str, Any]]:
@@ -262,7 +287,8 @@ def build_project(*, desk: DeskSpec, manager: Any, items: Iterable[Any],
         "working": columns["working"],
         "blocked": columns["blocked"],
         "delivered": [delivery_card(d, now) for d in deliveries],
-        "suggests": [],                      # proposals arrive in phase 3
+        "suggests": [suggestion_card(i, now, desk=desk, manager=manager)
+                     for i in _open_suggestions(items)],
         "messages": [message_out(m) for m in messages],
         "activity": {"commits": [commit_out(c, now) for c in commits],
                      "jobs": [job_out(j, now) for j in jobs],

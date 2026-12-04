@@ -386,3 +386,33 @@ async def test_delivery_feedback_route(client, ledger):
     said = [m.body for m in ledger.messages if m.author == "owner"]
     assert said[-1] == "Not right: Chart added — It shows the wrong week"
     assert "evaluator_miss" in ledger.event_names("atlas")
+
+
+# ── suggestion cards (plan 2026-12-04, task A4) ─────────────────────────────
+
+
+async def test_suggestions_reach_the_home_and_project_pages_and_can_be_answered(client, ledger):
+    await _seed(ledger)
+    card = await ledger.create_item("atlas", "proposal", {
+        "title": "Redeploy Atlas", "why": "October's code is live.",
+        "plan": ["Open one deploy order"], "effort": "one deploy"}, created_by="pm:Ledger")
+    other = await ledger.create_item("atlas", "proposal", {
+        "title": "Add the missing check", "why": "Nothing notices.",
+        "plan": ["One small order"], "effort": "one order"}, created_by="pm:Ledger")
+    home = client.get("/api/desk/home").json()
+    assert {s["title"] for s in home["suggests"]} == {"Redeploy Atlas", "Add the missing check"}
+    assert home["suggests"][0]["manager"] == "Ledger"
+    project = client.get("/api/desk/projects/atlas").json()
+    assert {s["title"] for s in project["suggests"]} == {"Redeploy Atlas", "Add the missing check"}
+
+    ok = client.post(f"/api/desk/items/{card.id}/actions", json={"action": "approve"})
+    assert ok.status_code == 200 and card.status == "approved"
+    again = client.post(f"/api/desk/items/{card.id}/actions", json={"action": "approve"})
+    assert again.status_code == 400 and "already approved" in again.json()["detail"]
+    no = client.post(f"/api/desk/items/{other.id}/actions",
+                     json={"action": "dismiss", "answer": "Not this month."})
+    assert no.status_code == 200 and other.status == "dismissed"
+    assert other.answer == "Not this month."
+    assert client.get("/api/desk/home").json()["suggests"] == []
+    chat = client.get("/api/desk/projects/atlas").json()["messages"]
+    assert "Approved suggestion: Redeploy Atlas" in [m["body"] for m in chat]

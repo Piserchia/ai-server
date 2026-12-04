@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions, task A4: suggestions on the Desk
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A4.
+**Files changed**: `src/desk/views.py` (`suggestion_card`; `build_project.suggests` is the desk's open proposals; `build_home(suggestions=)` adds `suggests` and a per-desk count), `src/gateway/desk_api.py` (home passes the open proposals), `desk_app/views/cards.js` (`suggestionList`: Approve, and Dismiss with an optional "Why not?"), `desk_app/views/home.js` and `project.js` (a suggestions section), `desk_app/styles.css`, `scripts/desk-demo-seed.py` (two suggestions), `scripts/desk-drive.mjs` (approve one, dismiss one with a reason, the chat line), tests.
+**Why**: the owner sees what a manager offers to do, why, how and how big, and answers with one button.
+**Side effects**: the home and project payloads' `suggests` is no longer always empty. Verified in headless Chrome: 51 checks.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Suggestions, task A3: the owner approves or dismisses a suggestion
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A3.

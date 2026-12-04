@@ -265,6 +265,20 @@ async def _seed() -> None:
         "unblocks": "that request going live", "question": "Deploy pickem now?",
         "effort": "1 min", "severity": "normal", "source": "pm",
         "source_ref": f"desk:deploy:{chart.id}", "parent_id": chart.id}, created_by="pm:Gus")
+    # Suggestions: work a manager offers to do itself (Approve / Dismiss).
+    await store.create_item("atlas", "proposal", {
+        "title": "Redeploy Atlas onto the code already on master",
+        "why": "Production still serves October's code, so the momentum page shows numbers "
+               "from before the gate was fixed.",
+        "plan": ["Open one deploy order for atlas", "Check the two health gates afterwards"],
+        "effort": "one deploy, about ten minutes",
+        "unblocks": "the momentum page showing current numbers", "source": "pm"},
+        created_by="pm:Ledger")
+    await store.create_item("pickem", "proposal", {
+        "title": "Add a check that the weekly sync ran",
+        "why": "The standings froze for two weeks in November and nothing noticed.",
+        "plan": ["One small order: a test and a job that alerts when Sunday's sync is missing"],
+        "effort": "one small order", "source": "pm"}, created_by="pm:Gus")
     costly = await store.create_item("pickem", "request", {
         "title": "Rebuild the picks import", "status": "needs_owner", "blocked_on": "owner",
         "blocked_reason": "it has cost $26.40 list-equivalent so far; waiting for you to say "

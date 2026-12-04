@@ -148,6 +148,7 @@ async def home() -> dict:
         desks=load_desks(),
         managers=await store.list_managers(),
         needs_you=await store.list_items(kinds=["owner_action"], open_only=True, limit=500),
+        suggestions=await store.list_items(kinds=["proposal"], open_only=True, limit=100),
         counts=await store.counts_by_desk(now - timedelta(days=7)),
         fleet=await _fleet(now),
         now=now,

@@ -82,11 +82,12 @@ function check(name, ok, detail = "") {
 
 const text = (sel) => `(document.querySelector(${JSON.stringify(sel)})?.textContent || "")`;
 const click = (sel) => evaluate(`document.querySelector(${JSON.stringify(sel)}).click()`);
-// Click the button `label` inside the Needs-you card whose title contains `title`.
-function clickInSlip(title, label) {
+// Click the button `label` inside the card whose title contains `title`: a
+// Needs-you slip by default, or a suggestion.
+function clickInSlip(title, label, row = "li.slip", heading = ".slip-title") {
   return evaluate(`(() => {
-    const slip = [...document.querySelectorAll("li.slip")].find((li) =>
-      (li.querySelector(".slip-title")?.textContent || "").includes(${JSON.stringify(title)}));
+    const slip = [...document.querySelectorAll(${JSON.stringify(row)})].find((li) =>
+      (li.querySelector(${JSON.stringify(heading)})?.textContent || "").includes(${JSON.stringify(title)}));
     if (!slip) throw new Error("no card titled " + ${JSON.stringify(title)});
     const b = [...slip.querySelectorAll("button")].find((x) => x.textContent.trim() === ${JSON.stringify(label)});
     if (!b) throw new Error("no button " + ${JSON.stringify(label)} + " on that card");
@@ -141,6 +142,32 @@ async function main() {
   check("eight project rows",
     await evaluate(`document.querySelectorAll(".desk-row").length`) === 8);
 
+  // ── Suggestions: work a manager offers to do itself ─────────────────────
+  const inSuggestion = (title, label) => clickInSlip(title, label, "li.suggest", ".suggest-title");
+  check("home lists what the managers suggest",
+    await evaluate(text("#suggest-title")) === "Two suggestions from your managers"
+      && await evaluate(`document.querySelectorAll(".suggests > li").length`) === 2,
+    await evaluate(text("#suggest-title")));
+  const suggestText = await evaluate(text(".suggests"));
+  check("a suggestion says why, the plan and its size",
+    suggestText.includes("Production still serves October's code")
+      && suggestText.includes("Open one deploy order for atlas")
+      && suggestText.includes("one deploy, about ten minutes"));
+  await inSuggestion("weekly sync", "Dismiss");
+  await waitFor(`document.querySelector(".suggest .answer-box")`, "the why-not box");
+  await evaluate(`(() => { const b = document.querySelector(".suggest .answer-box"); b.focus();
+    b.value = "Not this season."; b.dispatchEvent(new Event("input", {bubbles: true})); })()`);
+  await clickButton("Dismiss it");
+  await waitFor(`document.querySelectorAll(".suggests > li").length === 1`, "one suggestion left");
+  check("dismissing a suggestion removes it and says so",
+    (await evaluate(text("#toasts"))).includes("Dismissed"));
+  await inSuggestion("Redeploy Atlas", "Approve");
+  await waitFor(`document.querySelector(".suggest-tray").hidden`, "the suggestions to empty");
+  check("approving a suggestion says who is on it and shows no error",
+    (await evaluate(text("#toasts"))).includes("Approved. Ledger is on it.")
+      && await evaluate(`!document.querySelector("#toasts .toast-bad")`),
+    await evaluate(text("#toasts")));
+
   await clickButton("Open steps");
   await waitFor(`document.querySelector(".slip-detail")`, "an open slip");
   const steps = await evaluate(`document.querySelectorAll(".slip-detail .steps li").length`);
@@ -181,6 +208,9 @@ async function main() {
   check("manager voice is shown", (await evaluate(text(".pm-voice"))).startsWith("Dry."));
   check("the answer from Home reached the chat",
     (await evaluate(text(".msgs"))).includes("Keep 25% and leave the flag on."));
+  check("the approved suggestion is in the manager's chat, in your voice",
+    (await evaluate(text(".msgs"))).includes(
+      "Approved suggestion: Redeploy Atlas onto the code already on master"));
   const before = await evaluate(`document.querySelectorAll(".msgs .msg").length`);
 
   const hostile = "<img src=x onerror=window.__pwned=1> <b>bold?</b>";

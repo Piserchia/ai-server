@@ -651,3 +651,30 @@ button.card:hover { border-color: var(--slate); }
 @media (prefers-reduced-motion: reduce) {
   .drawer-panel { animation: none; }
 }
+
+/* ── Suggestions: work a manager offers to do itself ─────────────────────── */
+
+.suggest-tray { margin-top: 22px; }
+.suggest-heading {
+  margin: 0 0 2px;
+  font: 600 var(--step-1)/1.25 var(--font-tight);
+}
+.suggests { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+.suggest {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--blue);
+  border-radius: 10px;
+  padding: 12px 14px 12px 12px;
+}
+.suggest-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
+.suggest-title { font-weight: 600; flex: 1; min-width: 12ch; }
+.suggest-why {
+  margin: 6px 0 0;
+  max-width: 70ch;
+  font: var(--step-0)/1.5 var(--font-voice);
+}
+.suggest-plan { margin: 2px 0 0; padding-left: 1.3em; max-width: 70ch; }
+.suggest-plan li { margin: 2px 0; }
+.suggest .row-actions { margin-top: 10px; }
+
