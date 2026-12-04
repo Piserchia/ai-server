@@ -136,7 +136,8 @@ def test_validate_item_lists_are_bounded_lists_of_strings():
 def test_validate_status():
     assert rules.validate_status("request", "planned") is None
     assert rules.validate_status("owner_action", "working") == (
-        "status `working` is not allowed for an owner action (allowed: open, done, dismissed)")
+        "status `working` is not allowed for an owner action "
+        "(allowed: open, done, dismissed, approved)")
 
 
 def test_is_open():
@@ -546,7 +547,19 @@ def test_review_fingerprint_changes_with_the_request_or_its_orders():
     order.status = "passed"
     assert rules.review_fingerprint(item, [order]) != before
     order.status = "running"
+    # Review F1: touching the card is not progress. The skill tells a manager
+    # with nothing to change to write why in `blocked_reason`; if that reset
+    # the count, three strikes could never be reached.
     item.updated_at = NOW
+    item.blocked_reason = "nothing I can change"
+    assert rules.review_fingerprint(item, [order]) == before
+    item.status = "needs_owner"
     assert rules.review_fingerprint(item, [order]) != before
+    item.status = "working"
     assert rules.review_fingerprint(_item(status="working"), []) != \
         rules.review_fingerprint(_item(status="working"), [_order_row("queued")])
+
+
+def test_approved_is_a_status_an_owner_action_can_have():
+    assert rules.validate_status("owner_action", "approved") is None
+    assert "approved" in rules.TERMINAL_STATUSES

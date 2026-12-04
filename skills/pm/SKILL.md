@@ -160,8 +160,11 @@ nothing is moving. You do not wait for an order inside a session.
 - **`kind`** is the worker skill and must be on your desk's list
   (`desk_brief` → `order_kinds`); the default, `pm-worker`, is right for a
   change to the project's code or documents. `deploy-director` is a deploy.
-- **Leave `model` alone** unless the default worker has already failed this
-  same work once.
+- **Leave `model` alone** unless the default worker (`claude-opus-4-8`) has
+  already failed this same work once; then `claude-opus-5` is the stronger
+  one.
+- An order that depends on one that fails or is cancelled fails with it. Plan
+  both again; do not leave the second waiting.
 - Never order anything that places an order, moves money or switches real
   money on (INV-22), anything on a file the project marks as the owner's, or a
   change to a protected path: those are owner actions with the exact change
@@ -236,6 +239,14 @@ The owner wrote to you, or acted on a card. Handle every message under
   these lines into a request.
 - **"Nudge: …"** — say where that card stands right now and what, if
   anything, it is waiting on. Not a request either.
+- **"Not right: …"** — the owner marked one of your deliveries as not what
+  they wanted, with a note, and its request is `working` again. Read the note
+  against the acceptance criteria, order the correction as a NEW work order
+  whose brief says what was wrong, and reply with what will be different.
+  Never argue that it was delivered.
+- **"Approved: deploy …"** — the owner approved a deploy you had asked for.
+  It runs as their job. Look for the redeploy job in `desk_jobs`; when it has
+  finished, finish the request (see *review*, step 4). Not a request.
 
 One message can answer several of theirs. Keep it short: they are reading a
 chat, not a report. Plain text; no tables.
@@ -254,7 +265,8 @@ the stuck protocol, in this order:
    the project or the running service. The evaluator judged each order; you
    judge the request as a whole.
 2. **If not, why not?** Name the barrier, exactly one of: worker, evaluation,
-   capability, access, owner decision, quota, external. Read the findings and
+   capability, access, owner decision, quota, external (as `blocked_on`, an
+   owner decision is written `owner`). Read the findings and
    the failed job's summary before you decide; "the worker failed" is not a
    diagnosis.
 3. **What removes it?** Change something real: re-brief with a different
@@ -269,9 +281,9 @@ the stuck protocol, in this order:
    commits and the checks that passed. That marks the request delivered. Then
    tell the owner in the chat, three lines or fewer: what they can now do,
    and where. If it still needs a deploy to be live, order the deploy first
-   and say so instead. A deploy order that passed means the deploy was
-   dispatched, not that it finished: check the redeploy job in `desk_jobs`
-   before you tell the owner something is live.
+   and say so instead. A deploy order that passed means its director
+   dispatched a deploy job, not that the deploy succeeded: check the redeploy
+   job's status in `desk_jobs` before you tell the owner something is live.
 
 If you look and there is honestly nothing you can change, write why in the
 request's `blocked_reason`. A wake that changes nothing is counted: after

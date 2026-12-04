@@ -241,8 +241,10 @@ async def _wake_standups(desks: dict[str, Any], managers: dict[str, Any],
             continue
         if await store.pm_jobs_in_flight(desk_id):
             continue
-        if await store.count_events(desk_id, "pm_wake_system", window_start):
-            continue                              # already tried inside this window
+        recent = await store.list_events(desk_id, "pm_wake_system", window_start, limit=50)
+        if any((e.data or {}).get("mode") == "standup" for e in recent):
+            continue                              # a STANDUP was already tried in this window
+            # (a review wake writes the same event and must not suppress it)
         if guards is None:                        # read once, only when needed
             guards = await _system_guards(now)
         allowed, reason = rules.may_system_wake(
@@ -460,6 +462,13 @@ async def _score_reviews(managers: dict[str, Any], now: datetime) -> int:
         for job in jobs:
             if job.id in done:
                 continue
+            if job.status != "completed":
+                # Killed by a restart or failed: it changed nothing, but that
+                # says nothing about the request. Not counted.
+                await store.log_event(desk_id, "tick", "review_scored", job_id=job.id,
+                                      data={"counted": False})
+                scored += 1
+                continue
             if orders_of is None:
                 orders_of = await _orders_by_item()
             for wake in [w for w in wakes if w.job_id == job.id and w.item_id is not None]:
@@ -602,8 +611,12 @@ async def _start_evaluator(order: Any, step: orders.Step, worker_job: Any) -> bo
         evidence.update(orders.evidence_from_audit(events))
         evidence["review_outcome"] = getattr(worker_job, "review_outcome", None)
         evidence.pop("held", None)
-    claimed = await store.update_order(order.id, {"status": "evaluating", "evidence": evidence},
-                                       expect_status=previous)
+    fields: dict[str, Any] = {"status": "evaluating"}
+    if step.action == "start_evaluator":
+        fields["evidence"] = evidence
+    # A RETRY writes no evidence back: the copy this function holds may be
+    # older than a verdict recorded a moment ago, and would erase it.
+    claimed = await store.update_order(order.id, fields, expect_status=previous)
     if claimed is None:
         return False
     try:
@@ -621,7 +634,14 @@ async def _finish_order(order: Any, step: orders.Step, now: datetime) -> bool:
     cost = round(sum(float(j.cost_usd_list or 0) for j in jobs.values()), 4)
     evidence = dict(order.evidence or {})
     if status == "failed":
-        evidence["failed_reason"] = step.reason
+        reason = step.reason
+        if order.kind in orders.NO_EVALUATOR_KINDS:
+            director = jobs.get(order.job_id) if order.job_id else None
+            said = rules.clip(" ".join(str(((getattr(director, "result", None) or {})
+                                            .get("summary")) or "").split()), 300)
+            if said:
+                reason = f"{reason}: {said}"
+        evidence["failed_reason"] = reason
     done = await store.update_order(
         order.id, {"status": status, "finished_at": now, "cost_usd_list": cost,
                    "evidence": evidence}, expect_status=previous)
@@ -660,6 +680,8 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
             for order in group:
                 if await actions.cancel_order(order, reason=why, actor="tick") is not None:
                     out["cancelled"] += 1
+            if item is not None:
+                await actions.close_approval_cards(item.desk_id, item.id)
             continue
         status_of = {str(o.id): o.status for o in await store.list_orders(item_id=item_id)}
         spend_hold = await _spend_hold(item)
@@ -667,12 +689,23 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
             [j for o in group for j in (o.job_id, o.eval_job_id) if j])
         for order in group:
             deps = [status_of.get(str(d)) for d in (order.depends_on or [])]
+            worker_job = jobs.get(order.job_id) if order.job_id else None
+            dispatched = False
+            if (order.kind in orders.NO_EVALUATOR_KINDS and order.status == "running"
+                    and worker_job is not None and worker_job.status == "completed"):
+                dispatched = await store.has_child_job(worker_job.id)
+            eval_job = jobs.get(order.eval_job_id) if order.eval_job_id else None
+            if order.status == "evaluating" and orders.current_verdict(order) is None \
+                    and (eval_job is None or eval_job.status not in ("queued", "running")):
+                # The orders were read before their jobs. A verdict recorded in
+                # between would look like "the evaluator ended without one":
+                # read the order again before deciding that.
+                order = await store.get_order(order.id) or order
             step = orders.next_step(
-                order,
-                worker_job=jobs.get(order.job_id) if order.job_id else None,
-                eval_job=jobs.get(order.eval_job_id) if order.eval_job_id else None,
+                order, worker_job=worker_job, eval_job=eval_job,
                 deps_passed=all(s == "passed" for s in deps),
-                deps_failed=any(s in ("failed", "cancelled") for s in deps))
+                deps_failed=any(s in ("failed", "cancelled") for s in deps),
+                deploy_dispatched=dispatched)
             if step.action in ("start_worker", "retry_worker"):
                 if order.desk_id not in started_today:
                     started_today[order.desk_id] = await store.worker_jobs_since(
@@ -699,8 +732,12 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                     out["passed" if step.action == "pass" else "failed"] += 1
         # When every order of a request has passed, the manager checks it as a whole.
         live = [o for o in await store.list_orders(item_id=item_id) if o.status != "cancelled"]
-        if live and all(o.status == "passed" for o in live) and item.status == "working":
-            await store.update_item(item_id, {"status": "verifying"})
+        if live and all(o.status == "passed" for o in live):
+            # Read the card again: this same step may have parked it on the
+            # owner for spend, and the copy read at the top would not show it.
+            current = await store.get_item(item_id)
+            if current is not None and current.status == "working":
+                await store.update_item(item_id, {"status": "verifying"})
     return out
 
 
@@ -762,6 +799,17 @@ async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickStat
     return len(due)
 
 
+_LOG_KEYS = ("hired", "seeded", "rewoken", "gave_up", "standups", "held", "alerts", "closed",
+             "reviews", "review_held", "paused")
+
+
+def busy(summary: dict[str, Any]) -> bool:
+    """Is there anything in this tick's summary worth a log line? Pure. A
+    disabled tick's summary is just `{"disabled": True}`."""
+    return any(summary.get(k) for k in _LOG_KEYS) \
+        or any((summary.get("orders") or {}).values())
+
+
 # ── The loop ────────────────────────────────────────────────────────────────
 
 
@@ -774,10 +822,7 @@ async def desk_loop(shutdown: asyncio.Event) -> None:
         try:
             summary = await tick_once(datetime.now(timezone.utc), state)
             state.ledger_down_logged = False
-            if any(summary.get(k) for k in ("hired", "seeded", "rewoken", "gave_up",
-                                            "standups", "held", "alerts", "closed",
-                                            "reviews", "review_held", "paused")) \
-                    or any(summary["orders"].values()):
+            if busy(summary):
                 logger.info("desk tick: %s", {k: v for k, v in summary.items() if v})
         except LedgerUnavailable:
             if not state.ledger_down_logged:

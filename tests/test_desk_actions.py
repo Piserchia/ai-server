@@ -506,7 +506,8 @@ async def test_a_deploy_order_job_names_its_target_and_is_not_scoped_to_the_proj
     job = await actions.enqueue_order_job(order, role="worker")
     assert job.kind == "deploy-director" and job.created_by == "desk"
     assert job.description.splitlines()[0].startswith("atlas — ")  # the director reads this
-    assert request.title in job.description and str(order.id) in job.description
+    assert str(order.id) in job.description
+    assert request.title not in job.description            # nothing a manager typed goes in
     assert "project_slug" not in job.payload                       # it runs from the server root
     assert job.payload["desk"]["role"] == "worker"
 
@@ -537,7 +538,7 @@ async def test_approve_enqueues_the_deploy_with_owner_origin_and_closes_the_card
     updated = await actions.item_action(str(card.id), "approve")
     assert updated.status == "approved"
     (description, kwargs), = calls
-    assert description.startswith("atlas — ") and request.title in description
+    assert description.startswith("atlas — ") and request.title not in description
     assert kwargs["kind"] == "deploy-director"
     assert kwargs["created_by"] == "web"            # the owner's own act, not the Desk's
     assert not kwargs.get("payload")                # no desk payload: an ordinary owner job
@@ -563,3 +564,78 @@ async def test_approve_routes_a_spend_card_and_refuses_everything_else(desk, mon
     with pytest.raises(ActionRefused, match="not available"):
         await actions.item_action(str(request.id), "approve")
     assert plain.status == "open"
+
+
+# ── milestone 1 review fixes ────────────────────────────────────────────────
+
+
+def test_the_desks_own_rule_outranks_the_projects_manifest(tmp_path, monkeypatch):
+    # Review F5: a worker can edit a project's manifest. content-forge is
+    # marked `approval: owner` in desk.yml, so the manifest cannot loosen it.
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(settings, "server_root", tmp_path)
+    (tmp_path / "projects" / "content-forge").mkdir(parents=True)
+    (tmp_path / "projects" / "content-forge" / "manifest.yml").write_text("name: cf\n")
+    monkeypatch.setattr(actions.manifest_registry, "load", lambda path: NS(
+        delivery=NS(deployable=True, deploy=NS(autonomy="gated-auto"))))
+    assert DESKS["content-forge"].deploy_approval == "owner"
+    assert actions.deploy_autonomy(DESKS["content-forge"]) == "human-approval"
+
+
+async def test_cancelling_a_request_closes_its_approval_cards(desk, monkeypatch):
+    # Review M11: the card's only working button was Approve.
+    request, card = await _deploy_card(desk)
+    spend = await desk.create_item("atlas", "owner_action", {
+        "title": "This request has cost $26", "source_ref": f"desk:spend:{request.id}",
+        "parent_id": request.id}, created_by="tick")
+    other = await desk.create_item("atlas", "owner_action", dict(OWNER_ACTION, parent_id=request.id),
+                                   created_by="pm:Ledger")
+    await actions.item_action(str(request.id), "cancel")
+    assert card.status == "dismissed" and spend.status == "dismissed"
+    assert other.status == "open"                       # not an approval card: left alone
+
+
+@pytest.mark.parametrize("action", ["done", "dismiss"])
+async def test_closing_the_manager_health_card_either_way_resumes_the_manager(desk, action):
+    manager = await desk.current_manager("atlas")
+    manager.status, manager.failed_streak = "paused", 3
+    card = await desk.create_item("atlas", "owner_action", {
+        "title": "Ledger has failed three times in a row and is paused",
+        "source_ref": "desk:pm-health:atlas", "steps": ["look"]}, created_by="tick")
+    await actions.item_action(str(card.id), action)
+    assert manager.status == "active" and manager.failed_streak == 0
+
+
+async def test_approve_deploy_is_only_for_a_card_the_desk_raised_for_a_deploy(desk, monkeypatch):
+    # Review M15: nothing noticed when this check was removed.
+    request = await desk.create_item("atlas", "request", {"title": "A chart"}, created_by="owner")
+    calls = []
+
+    async def enqueue_job(description, **kwargs):
+        calls.append(description)
+        return desk.add_job(kind=kwargs["kind"], description=description, payload=None,
+                            created_by=kwargs["created_by"])
+
+    monkeypatch.setattr(actions, "enqueue_job", enqueue_job)
+    for fields in ({"title": "Rotate the keys", "source_ref": "ctx:40", "parent_id": request.id},
+                   {"title": "Spend", "source_ref": f"desk:spend:{request.id}",
+                    "parent_id": request.id},
+                   {"title": "No request", "source_ref": f"desk:deploy:{request.id}"}):
+        card = await desk.create_item("atlas", "owner_action", fields, created_by="tick")
+        with pytest.raises(ActionRefused, match="deploy question"):
+            await actions.approve_deploy(str(card.id))
+    assert calls == []
+
+
+async def test_a_worker_is_told_where_the_servers_test_wrapper_is(desk, monkeypatch, tmp_path):
+    # Review M16: the path is the SERVER's (production has a space in it), so
+    # the worker's brief carries it whole and quoted.
+    root = tmp_path / "Application Support" / "ai-server"
+    monkeypatch.setattr(settings, "server_root", root)
+    request = await desk.create_item("atlas", "request", {"title": "A chart", "status": "working"},
+                                     created_by="owner")
+    order = await desk.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Add the chart", brief="Add it.",
+        acceptance=["it renders"], evaluator="pm-evaluate"))
+    job = await actions.enqueue_order_job(order, role="worker")
+    assert f'bash "{root}/scripts/desk-test.sh" <command>' in job.description

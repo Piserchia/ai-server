@@ -393,7 +393,7 @@ ORDER_BRIEF = ("Goal: add a weekly chart to the standings page. Context: the pag
 TEST_RUN = [
     {"kind": "workspace_created", "base_sha": "abc1234"},
     {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1",
-     "input": {"command": 'echo "DESK-TEST exit=$? cmd=pytest -q"'}},
+     "input": {"command": 'bash "/srv/ai-server/scripts/desk-test.sh" pytest -q'}},
     {"kind": "tool_result", "tool_use_id": "t1", "is_error": False,
      "result_preview": "DESK-TEST exit=0 cmd=pytest -q\n412 passed"},
 ]
@@ -477,7 +477,9 @@ async def test_a_finished_worker_starts_the_evaluator_with_the_recorded_evidence
     _end(worker, cost=6.0)
     out = await clock.tick()
     assert out["orders"]["evaluating"] == 1 and order.status == "evaluating"
-    assert order.evidence["tests"] == [{"command": "pytest -q", "exit": 0, "tail": "412 passed"}]
+    assert order.evidence["tests"] == [{
+        "command": "pytest -q", "exit": 0, "tail": "412 passed",
+        "ran": 'bash "/srv/ai-server/scripts/desk-test.sh" pytest -q', "wrapped": True}]
     assert order.evidence["base_sha"] == "abc1234" and order.evidence["review_outcome"] == "LGTM"
     evaluator = _job_of(world, order, "evaluator")
     assert evaluator.kind == "pm-evaluate" and evaluator.payload["desk"]["role"] == "evaluator"
@@ -945,6 +947,256 @@ async def test_three_failed_manager_jobs_pause_it_and_raise_one_urgent_card(worl
     # the owner's Done on that card puts the manager back to work
     await actions.item_action(str(cards[0].id), "done")
     assert manager.status == "active" and manager.failed_streak == 0
+
+
+# ── milestone 1 review fixes ────────────────────────────────────────────────
+
+
+def _detach(world, monkeypatch):
+    """Make the fake store hand out COPIES of orders and cards, as the real
+    store does: a row read before an update no longer shows that update, and
+    an update returns a new object. Tests still watch the stored objects."""
+    from copy import copy
+    real_list, real_get_order, real_get_item = world.list_orders, world.get_order, world.get_item
+    real_update_order, real_update_item = world.update_order, world.update_item
+
+    async def list_orders(**kw):
+        return [copy(o) for o in await real_list(**kw)]
+
+    async def get_order(order_id):
+        found = await real_get_order(order_id)
+        return copy(found) if found is not None else None
+
+    async def get_item(item_id):
+        found = await real_get_item(item_id)
+        return copy(found) if found is not None else None
+
+    async def update_order(order_id, fields, *, expect_status=None):
+        done = await real_update_order(order_id, fields, expect_status=expect_status)
+        return copy(done) if done is not None else None
+
+    async def update_item(item_id, fields, **kw):
+        done = await real_update_item(item_id, fields, **kw)
+        return copy(done) if done is not None else None
+
+    for name, fn in (("list_orders", list_orders), ("get_order", get_order),
+                     ("get_item", get_item), ("update_order", update_order),
+                     ("update_item", update_item)):
+        monkeypatch.setattr(world, name, fn)
+
+
+def _stored(world, row):
+    return next(o for o in world.orders if o.id == row.id)
+
+
+async def test_an_order_runs_to_a_pass_against_a_store_that_returns_copies(world, monkeypatch):
+    # The fake mutates rows in place; the real store returns fresh objects. A
+    # step that reads `order.status` after its own update passes against the
+    # fake and breaks in production.
+    clock = await _clock(world)
+    request, order = await _ordered(world)
+    _detach(world, monkeypatch)
+    order = _stored(world, order)
+    await clock.tick()
+    assert order.status == "running"
+    worker = _job_of(world, order)
+    world.audit[str(worker.id)] = TEST_RUN
+    _end(worker, cost=6.0)
+    await clock.tick()
+    assert order.status == "evaluating" and order.evidence["tests"]
+    _verdict(order, "fail", ["Empty chart"])
+    _end(_job_of(world, order, "evaluator"))
+    await clock.tick()
+    assert order.status == "running" and order.round == 2
+    fix = _job_of(world, order)
+    world.audit[str(fix.id)] = TEST_RUN
+    _end(fix, cost=3.0)
+    await clock.tick()
+    _verdict(order, "pass")
+    _end(_job_of(world, order, "evaluator"), cost=1.0)
+    await clock.tick()
+    assert order.status == "passed" and float(order.cost_usd_list) == 10.0
+    assert request.status == "verifying"
+
+
+async def test_a_verdict_recorded_after_the_orders_were_read_is_not_overwritten(
+        world, monkeypatch):
+    # Review M1: the tick lists the orders, then reads their jobs. A verdict
+    # that lands in between looked like "the evaluator ended without one".
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    _, evaluator = await _to_evaluating(world, clock, order)
+    _detach(world, monkeypatch)
+    order = _stored(world, order)
+    real_get_jobs = world.get_jobs
+
+    async def verdict_lands_now(job_ids):
+        if order.verdict is None:
+            _verdict(order, "pass")
+            _end(evaluator)
+        return await real_get_jobs(job_ids)
+
+    monkeypatch.setattr(world, "get_jobs", verdict_lands_now)
+    await clock.tick()
+    assert order.verdict == "pass" and order.evidence["verdict_round"] == 1
+    assert len([e for e in order.job_ids if e["role"] == "evaluator"]) == 1    # no second judge
+    await clock.tick()
+    assert order.status == "passed"
+
+
+async def test_an_evaluator_retry_does_not_write_the_evidence_back(world, monkeypatch):
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    _, evaluator = await _to_evaluating(world, clock, order)
+    _end(evaluator)                                      # ended, no verdict
+    seen = []
+    real = world.update_order
+
+    async def spy(order_id, fields, *, expect_status=None):
+        seen.append(set(fields))
+        return await real(order_id, fields, expect_status=expect_status)
+
+    monkeypatch.setattr(world, "update_order", spy)
+    await clock.tick()
+    assert order.status == "evaluating"
+    assert not [f for f in seen if "evidence" in f and "status" in f]
+
+
+async def test_a_request_parked_on_the_owner_is_not_moved_to_verifying(world, monkeypatch):
+    # Review M5: with the real store the card read at the top of the step no
+    # longer showed the pause the same step had just set.
+    monkeypatch.setattr(settings, "desk_request_pause_usd", 5.0)
+    clock = await _clock(world)
+    request, order = await _ordered(world)
+    worker, evaluator = await _to_evaluating(world, clock, order, cost=1.0)
+    assert request.status == "working"                   # under the limit so far
+    _detach(world, monkeypatch)
+    order = _stored(world, order)
+    worker.cost_usd_list = 9.0                           # the cost is stamped late
+    _verdict(order, "pass")
+    _end(evaluator)
+    await clock.tick()                                   # passes AND crosses the limit
+    assert order.status == "passed"
+    assert request.status == "needs_owner" and request.blocked_on == "owner"
+
+
+async def test_a_deploy_order_whose_director_dispatched_nothing_fails(world, monkeypatch):
+    # Review F3: the director also "completes" when it stops at its preflight.
+    clock = await _clock(world)
+    request, order = await _ordered(world, kind="deploy-director", title="Deploy the chart",
+                                    brief="Deploy what the first order pushed.",
+                                    acceptance=None, evaluator=None)
+    await clock.tick()
+    director = _job_of(world, order)
+    director.result = {"summary": "STOP: the runtime clone has 2 commits not on origin/master"}
+    _end(director)
+    await clock.tick()
+    assert order.status == "failed" and "did not dispatch" in order.evidence["failed_reason"]
+    assert "runtime clone has 2 commits" in order.evidence["failed_reason"]
+    assert request.status == "working"
+
+    request2, order2 = await _ordered(world, kind="deploy-director", title="Deploy again",
+                                      brief="Deploy.", acceptance=None, evaluator=None)
+    await clock.tick()
+    director2 = _job_of(world, order2)
+    world.add_job(kind="project-redeploy", status="queued", created_by="dispatch-mcp",
+                  payload={"project_slug": "atlas"}, parent_job_id=director2.id)
+    _end(director2)
+    await clock.tick()
+    assert order2.status == "passed"
+
+
+async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):
+    # Review F4.
+    clock = await _clock(world)
+    request, first = await _ordered(world, title="First")
+    second = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Second", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate", depends_on=[str(first.id)]))
+    await clock.tick()
+    await actions.cancel_order(first, reason="re-briefed", actor="pm:Ledger")
+    out = await clock.tick()
+    assert second.status == "failed" and "depends on" in second.evidence["failed_reason"]
+    assert out["orders"]["failed"] == 1
+    await clock.tick()
+    assert _review_jobs(world)[-1].payload["desk"]["triggers"][0]["why"] == "order_failed"
+
+
+async def test_a_manager_that_only_writes_why_it_is_stuck_reaches_three_strikes(world):
+    # Review F1: the skill says "write why in blocked_reason". That used to
+    # reset the count, so the same request woke its manager for ever.
+    clock = await _clock(world)
+    request = await world.create_item("atlas", "request", {
+        "title": "A chart", "body": "please", "status": "planned"}, created_by="owner")
+    request.created_at = clock.now - timedelta(minutes=30)
+    for _ in range(3):
+        await clock.tick()
+        job = _review_jobs(world)[-1]
+        await world.update_item(request.id, {"blocked_reason": "nobody has the CBS password"})
+        _finish_pm(job, clock)
+        await clock.tick()
+        if request.next_wake_at is not None:
+            clock.now = request.next_wake_at
+    assert request.unproductive_wakes == 3 and request.status == "needs_owner"
+    assert request.blocked_reason == "nobody has the CBS password"   # the manager's sentence
+    count = len(_review_jobs(world))
+    clock.now += timedelta(days=2)
+    await clock.tick()
+    assert len(_review_jobs(world)) == count == 3
+
+
+async def test_a_review_job_that_did_not_complete_is_not_counted_against_the_request(world):
+    # Review M12: a review killed by a deploy's restart changed nothing either.
+    clock = await _clock(world)
+    request, _ = await _verifying(world)
+    await clock.tick()
+    _finish_pm(_review_jobs(world)[-1], clock, status="failed")
+    await clock.tick()
+    assert request.unproductive_wakes == 0 and request.next_wake_at is None
+
+
+async def test_a_review_wake_does_not_suppress_the_desks_standup(world):
+    # Review F6: both wrote `pm_wake_system`, and the standup skipped a desk
+    # that had one in the last twenty hours.
+    state = TickState()
+    now = _now()
+    await _briefed_desk_with_activity(world, state, now)
+    await world.log_event("atlas", "tick", "pm_wake_system", data={"mode": "review"})
+    out = await _collect_tick(now + timedelta(seconds=tick.COLLECT_EVERY_S), state)
+    assert out["standups"] == ["atlas"]
+
+
+async def test_the_tick_cancelling_a_closed_requests_orders_closes_its_approval_cards(world):
+    clock = await _clock(world)
+    request, order = await _ordered(world)
+    card = await world.create_item("atlas", "owner_action", {
+        "title": "Approve deploying atlas", "source_ref": f"desk:deploy:{request.id}",
+        "parent_id": request.id}, created_by="pm:Ledger")
+    await clock.tick()
+    request.status = "cancelled"
+    await clock.tick()
+    assert order.status == "cancelled" and card.status == "dismissed"
+
+
+def test_a_disabled_tick_has_nothing_to_log():
+    # Review M2: with DESK_ENABLED=0 the summary is {"disabled": True}; the
+    # loop indexed it and logged a traceback every minute.
+    assert tick.busy({"disabled": True}) is False
+    assert tick.busy({"orders": {"started": 0, "held": {}}, "alerts": 0}) is False
+    assert tick.busy({"orders": {"started": 1, "held": {}}}) is True
+    assert tick.busy({"orders": {"started": 0, "held": {}}, "reviews": ["atlas"]}) is True
+
+
+async def test_a_worker_row_that_never_ran_does_not_use_up_the_daily_cap(world):
+    # Review M8: rows cancelled because the queue push failed were counted.
+    await _clock(world)
+    world.add_job(kind="pm-worker", status="cancelled", started_at=None,
+                  payload={"desk": {"role": "worker", "desk_id": "atlas"}})
+    world.add_job(kind="pm-worker", status="cancelled", started_at=_now(),
+                  payload={"desk": {"role": "worker", "desk_id": "atlas"}})
+    world.add_job(kind="pm-worker", status="queued",
+                  payload={"desk": {"role": "worker", "desk_id": "atlas"}})
+    assert await world.worker_jobs_since("atlas", _now() - timedelta(hours=1)) == 2
 
 
 # ── phase 1's deferred minors 14 and 16, fixed here ─────────────────────────

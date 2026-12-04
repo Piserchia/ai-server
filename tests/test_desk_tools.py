@@ -1103,3 +1103,72 @@ async def test_a_deploy_the_owner_must_approve_is_refused_and_becomes_one_card(
 def test_no_desk_tool_approves_anything():
     for role in ("pm", "evaluator", "worker"):
         assert not [s.name for s in tools.specs_for(role) if "approve" in s.name]
+
+
+# ── milestone 1 review fixes ────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("ref", ["desk:deploy:abc", "desk:spend:abc", "desk:pm-health:atlas",
+                                 "DESK:deploy:abc", " desk:spend:x"])
+async def test_a_manager_cannot_write_a_card_under_the_desks_own_source_prefix(ledger, ref):
+    # Review M4: such a card showed an Approve button, and Approve acted on it.
+    ctx = _ctx(ledger)
+    with pytest.raises(ToolRefused, match="reserved"):
+        await tools.upsert_item(ctx, {**OWNER_ACTION, "source_ref": ref})
+    card = await ledger.create_item("atlas", "owner_action", dict(
+        {k: v for k, v in OWNER_ACTION.items() if k != "kind"}), created_by="pm:Ledger")
+    with pytest.raises(ToolRefused, match="reserved"):
+        await tools.update_item(ctx, {"id": str(card.id), "source_ref": ref})
+    assert [i.source_ref for i in ledger.items] == [OWNER_ACTION["source_ref"]]
+
+
+async def test_a_manager_cannot_rewrite_a_card_the_desk_raised(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    genuine = await ledger.create_item("atlas", "owner_action", {
+        "title": "Approve deploying atlas", "question": "Deploy atlas now?",
+        "source_ref": f"desk:deploy:{request.id}", "parent_id": request.id}, created_by="tick")
+    with pytest.raises(ToolRefused, match="reserved"):
+        await tools.update_item(ctx, {"id": str(genuine.id), "title": "Approve a small tweak"})
+    assert genuine.title == "Approve deploying atlas"
+
+
+async def test_the_sixth_order_refusal_says_what_can_actually_be_done(ledger):
+    ctx = _ctx(ledger)
+    request = await _request(ledger)
+    for n in range(6):
+        await tools.open_work_order(ctx, _order_args(request, title=f"Order {n}"))
+    for order in ledger.orders:
+        order.status = "failed"
+    with pytest.raises(ToolRefused) as refused:
+        await tools.open_work_order(ctx, _order_args(request, title="Seventh"))
+    assert "needs_owner" in str(refused.value) and "cancel one" not in str(refused.value)
+
+
+def test_an_evaluator_must_be_read_only_tagged_and_on_an_anthropic_model(monkeypatch):
+    # Review M15: each of these three checks could be removed unnoticed.
+    from types import SimpleNamespace as NS
+
+    def skill(**over):
+        base = dict(tags=["desk-evaluator"], privilege_class="read-only", provider="anthropic")
+        base.update(over)
+        return NS(**base)
+
+    cases = {"good": skill(), "other-vendor": skill(provider="codex"),
+             "can-write": skill(privilege_class="guarded-writer"), "untagged": skill(tags=[])}
+    monkeypatch.setattr(tools.skills_registry, "load", lambda name: cases.get(name))
+    assert tools._order_evaluator("good") == "good"
+    for name in ("other-vendor", "can-write", "untagged", "missing"):
+        with pytest.raises(ToolRefused, match="evaluator"):
+            tools._order_evaluator(name)
+
+
+def test_a_named_model_must_be_an_enabled_anthropic_one(monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(tools.models_registry, "resolve_enabled",
+                        lambda raw: NS(provider="codex", model_id="gpt-6-sol"))
+    with pytest.raises(ToolRefused, match="another vendor"):
+        tools._order_model("codex/gpt-6-sol")
+    monkeypatch.setattr(tools.models_registry, "resolve_enabled",
+                        lambda raw: NS(provider="anthropic", model_id="claude-opus-5"))
+    assert tools._order_model("claude-opus-5") == "claude-opus-5" and tools._order_model("") is None

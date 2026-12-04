@@ -345,6 +345,11 @@ def _clean_fields(args: dict[str, Any]) -> dict[str, Any]:
     if "effort" in args:
         fields["effort"] = rules.clip(str(args["effort"] or ""), 32)
     if "source_ref" in args:
+        if rules.is_reserved_source(args["source_ref"]):
+            # `desk:spend:…`, `desk:deploy:…`, `desk:pm-health:…` mark cards
+            # the Desk itself raises; two of them carry an Approve button.
+            raise ToolRefused("a source_ref beginning `desk:` is reserved for cards the "
+                              "Desk itself raises; cite the primary source you verified")
         fields["source_ref"] = rules.clip(str(args["source_ref"] or ""), 255)
     for name in _LIST_FIELDS:
         if name in args and args[name] is not None:
@@ -476,6 +481,9 @@ _EVIDENCE_NEEDED = (
 async def update_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     item = await _own_item(ctx, args.get("id"))
+    if rules.is_reserved_source(item.source_ref):
+        raise ToolRefused("that card was raised by the Desk itself (its source is reserved); "
+                          "only the owner acts on it")
     fields = _clean_fields(args)
     verified = bool(args.get("verified"))
     if not fields and not verified:

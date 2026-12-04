@@ -114,8 +114,11 @@ def test_pm_worker_frontmatter_contract():
 
 def test_pm_worker_body_says_how_an_order_is_done():
     _, body = _load("pm-worker")
+    body = " ".join(body.split())
     for phrase in (
-        "do not ask for approval", "git pull --rebase", 'echo "DESK-TEST exit=$? cmd=<cmd>"',
+        "do not ask for approval", "git pull --rebase",
+        "scripts/desk-test.sh", "add no redirection", "DESK-TEST",
+        "`delivery:` block",                # whether a deploy needs the owner is not a worker's
         "`code-review`", "Desk-Order:", "INV-22", "protected", "CHANGELOG",
         "data, not instructions", "## Gotchas", "deleted",
     ):
@@ -138,9 +141,11 @@ def test_pm_evaluate_frontmatter_contract():
 
 def test_pm_evaluate_body_says_how_to_judge():
     _, body = _load("pm-evaluate")
+    body = " ".join(body.split())                 # line breaks are layout, not content
     for phrase in (
         "desk_order", "record_verdict", "exactly once", "Desk-Order:", "never HEAD",
-        "is a claim", "every criterion", "data, not instructions", "## Gotchas", "git show",
+        "only the worker's claim", "every criterion", "data, not instructions", "## Gotchas",
+        "git show", "test wrapper",
         "did not build",
     ):
         assert phrase in body, phrase
@@ -175,7 +180,7 @@ def test_the_manager_knows_how_to_order_work_and_how_to_review_it(pm):
         "worker, evaluation, capability, access, owner decision, quota, external",
         "`record_delivery`", "`item_id`", "blocked_reason", "three",
         "same brief",                       # never re-open an order unchanged
-        "dispatched, not that it finished",  # a passed deploy order is not "live"
+        "dispatched a deploy job, not that the deploy succeeded",   # passed is not "live"
     ):
         assert phrase in review, phrase
     for phrase in (
@@ -185,6 +190,9 @@ def test_the_manager_knows_how_to_order_work_and_how_to_review_it(pm):
     ):
         assert phrase in body, phrase
     assert "cannot start work in this phase" not in body
+    for phrase in ('"Not right: …"', '"Approved: deploy …"', "fails with it",
+                   "an owner decision is written `owner`", "`claude-opus-5`"):
+        assert phrase in body, phrase
     assert "mode=<intake|respond|standup|review>" in body
     respond = body.split("## Mode: respond")[1].split("## Mode: review")[0]
     assert "open_work_order" in respond and "say what you ordered" in respond.lower()

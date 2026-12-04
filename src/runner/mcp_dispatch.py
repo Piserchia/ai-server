@@ -37,6 +37,10 @@ logger = logging.getLogger(__name__)
 _FORBIDDEN_KINDS: dict[str, str] = {
     "god": "is owner-invoked only (use Telegram /god)",
     "pm": "is started only by the Project Desk, never dispatched",
+    # Phase 2: a work order's worker and evaluator are created by the Desk's
+    # orchestrator, which owns their rounds, retries and budget.
+    "pm-worker": "is started only by the Project Desk, never dispatched",
+    "pm-evaluate": "is started only by the Project Desk, never dispatched",
 }
 
 # Payload keys a dispatching session may not set: isolation and permission
@@ -52,8 +56,9 @@ def _validate_enqueue_args(kind: str, description: str) -> list[str]:
     errors: list[str] = []
     if not isinstance(kind, str) or not kind.strip():
         errors.append("kind must be a non-empty string")
-    elif kind.strip().lower() in _FORBIDDEN_KINDS:
-        errors.append(f"kind '{kind.strip()}' {_FORBIDDEN_KINDS[kind.strip().lower()]}")
+    elif kind.strip().lower().replace("_", "-") in _FORBIDDEN_KINDS:
+        reason = _FORBIDDEN_KINDS[kind.strip().lower().replace("_", "-")]
+        errors.append(f"kind '{kind.strip()}' {reason}")
     if not isinstance(description, str) or not description.strip():
         errors.append("description must be a non-empty string")
     return errors

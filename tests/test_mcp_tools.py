@@ -264,3 +264,11 @@ class TestDispatchCannotPoseAsTheDesk:
             "project_slug": "atlas", "desk": {"role": "pm", "desk_id": "platform"}})
         assert clean == {"project_slug": "atlas"} and stripped == ["desk"]
 
+
+
+def test_the_dispatch_tool_refuses_the_desks_own_worker_and_evaluator():
+    # Review M10 (Project Desk phase 2): the Desk alone creates these.
+    from src.runner import mcp_dispatch
+    for kind in ("pm", "pm-worker", "pm_worker", "pm-evaluate", "PM-Evaluate"):
+        errors = mcp_dispatch._validate_enqueue_args(kind, "do something")
+        assert errors and "Project Desk" in errors[0], kind

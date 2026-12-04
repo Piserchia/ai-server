@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — the dispatch tool refuses the Desk's worker and evaluator
+
+**Agent task**: Project Desk phase 2, milestone 1 review fix (M10).
+**Files changed**: `src/runner/mcp_dispatch.py` (`_FORBIDDEN_KINDS` gains `pm-worker` and `pm-evaluate`; the check normalises `_` to `-`, so `pm_worker` is refused too).
+**Why**: a work order's worker and evaluator are created by the Desk's orchestrator, which owns their rounds, retries and budget; a dispatched one would be an unowned session with a writer's permissions.
+**Side effects**: none for any other kind.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — the `desk` MCP server lists a desk role's tools only
 
 **Agent task**: Project Desk phase 2, plan task 6.

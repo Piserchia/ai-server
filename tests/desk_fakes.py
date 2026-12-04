@@ -85,7 +85,7 @@ class FakeStore:
                     created_at=_now(), started_at=None, completed_at=None, created_by="desk",
                     cost_usd_list=None, result=None, error_message=None,
                     resolved_provider=None, resolved_model=None, model_served=None,
-                    terminal_reason=None)
+                    terminal_reason=None, parent_job_id=None)
         base.update(over)
         job = SimpleNamespace(**base)
         self.jobs.append(job)
@@ -190,7 +190,7 @@ class FakeStore:
 
     async def update_item(self, item_id, fields, *, touch_as_of=False):
         self._check()
-        item = await self.get_item(item_id)
+        item = self._stored_item(item_id)
         if item is None:
             return None
         now = _now()
@@ -204,9 +204,14 @@ class FakeStore:
             item.closed_at = None if rules.is_open(item.status) else now
         return item
 
+    def _stored_item(self, item_id):
+        """The stored card itself. Internal: the fake's own writes use this,
+        never `get_item`, so a test may make `get_item` return copies."""
+        return next((i for i in self.items if i.id == _uuid(item_id)), None)
+
     async def get_item(self, item_id):
         self._check()
-        return next((i for i in self.items if i.id == _uuid(item_id)), None)
+        return self._stored_item(item_id)
 
     async def list_items(self, *, desk_id=None, kinds=None, open_only=True, limit=200):
         self._check()
@@ -219,7 +224,7 @@ class FakeStore:
     async def set_check_notes(self, notes, now) -> None:
         self._check()
         for item_id, note in notes:
-            item = await self.get_item(item_id)
+            item = self._stored_item(item_id)
             if item is not None:
                 item.check_note, item.checked_at = note, now
 
@@ -377,7 +382,13 @@ class FakeStore:
     async def worker_jobs_since(self, desk_id, since) -> int:
         self._check()
         return sum(1 for j in self.jobs if j.created_at >= since
-                   and self._role(j) == "worker" and self._desk_of(j) == desk_id)
+                   and self._role(j) == "worker" and self._desk_of(j) == desk_id
+                   and not (j.status == "cancelled" and getattr(j, "started_at", None) is None))
+
+    async def has_child_job(self, job_id) -> bool:
+        self._check()
+        key = _uuid(job_id)
+        return any(getattr(j, "parent_job_id", None) == key for j in self.jobs)
 
     async def worker_spend_usd(self, item_id) -> float:
         self._check()
@@ -408,13 +419,16 @@ class FakeStore:
         self.orders.append(order)
         return order
 
-    async def get_order(self, order_id):
-        self._check()
+    def _stored_order(self, order_id):
         try:
             key = _uuid(order_id)
         except (ValueError, TypeError):
             return None
         return next((o for o in self.orders if o.id == key), None)
+
+    async def get_order(self, order_id):
+        self._check()
+        return self._stored_order(order_id)
 
     async def list_orders(self, *, desk_id=None, item_id=None, open_only=False, limit=200):
         self._check()
@@ -426,7 +440,7 @@ class FakeStore:
 
     async def update_order(self, order_id, fields, *, expect_status=None):
         self._check()
-        order = await self.get_order(order_id)
+        order = self._stored_order(order_id)
         if order is None or (expect_status is not None and order.status != expect_status):
             return None
         for k, v in fields.items():

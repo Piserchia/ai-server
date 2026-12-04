@@ -64,6 +64,7 @@ def test_order_validation_messages():
     assert "depends_on" in _validate({"depends_on": ["not-a-sibling"]})[0]
     assert _validate({"depends_on": ["s1"]}, siblings=("s1", "s2")) == []
     assert "6 orders" in _validate(open_orders=6)[0]
+    assert "cancel one" not in _validate(open_orders=6)[0]       # a finished order cannot be
     # a deploy order has no evaluator, so it needs no criteria
     assert _validate({"kind": "deploy-director", "acceptance": [], "brief": "sportsbetting"}) == []
 
@@ -93,8 +94,14 @@ def _step(order, worker=None, evaluator=None, deps_passed=True, deps_failed=Fals
 
 def test_a_queued_order_waits_for_its_dependencies_then_starts():
     assert _step(_order(), deps_passed=False).action == "wait"
-    assert _step(_order(), deps_passed=False, deps_failed=True).action == "wait"
     assert _step(_order()).action == "start_worker"
+
+
+def test_an_order_whose_dependency_failed_or_was_cancelled_fails_too():
+    # Review F4: left waiting, it counted as "alive" for ever and nothing woke
+    # the manager.
+    step = _step(_order(), deps_passed=False, deps_failed=True)
+    assert step.action == "fail" and "depends on" in step.reason
 
 
 @pytest.mark.parametrize("status", ["queued", "deferred", "running", "awaiting_user"])
@@ -103,16 +110,42 @@ def test_a_running_order_waits_while_its_worker_is_alive(status):
     assert _step(order, worker=_job(status, None)).action == "wait"
 
 
-def test_a_finished_worker_goes_to_the_evaluator_but_a_deploy_just_passes():
+def test_a_finished_worker_goes_to_the_evaluator():
     order = _order("running", history=[("worker", 1)])
     assert _step(order, worker=_job()).action == "start_evaluator"
+    assert _step(order, worker=_job("completed", None)).action == "start_evaluator"
+    # it ran out of turns: whatever it pushed is judged, and the findings guide the fix
+    assert _step(order, worker=_job("completed", "max_turns")).action == "start_evaluator"
+
+
+@pytest.mark.parametrize("reason", ["error", "api_error", "auth_expired", "rate_limited"])
+def test_completed_is_not_the_same_as_succeeded(reason):
+    # Review F3: the runner records some sessions that died as `completed`
+    # with a reason that says otherwise ("API Error: Unable to connect").
+    first = _order("running", history=[("worker", 1)])
+    assert _step(first, worker=_job("completed", reason)).action == "retry_worker"
+    second = _order("running", history=[("worker", 1), ("worker", 1)])
+    assert _step(second, worker=_job("completed", reason)).action == "fail"
+
+
+def test_a_deploy_order_passes_only_when_its_director_dispatched_a_deploy():
     deploy = _order("running", kind="deploy-director", history=[("worker", 1)])
-    assert _step(deploy, worker=_job()).action == "pass"
+
+    def step(job, dispatched):
+        return orders.next_step(deploy, worker_job=job, eval_job=None, deps_passed=True,
+                                deps_failed=False, deploy_dispatched=dispatched)
+
+    assert step(_job(), True).action == "pass"
+    stopped = step(_job(), False)                 # the director stopped at its preflight
+    assert stopped.action == "fail" and "did not dispatch" in stopped.reason
+    assert step(_job("completed", "max_turns"), True).action == "fail"
+    assert step(_job("completed", "error"), False).action in ("retry_worker", "fail")
 
 
 @pytest.mark.parametrize("job", [
     _job("failed", "interrupted"), _job("failed", "api_error"), _job("failed", "timeout"),
     _job("failed", "error", "Command failed with exit code 143 (exit code: 143)"),
+    _job("failed", None, "Runner restarted while this job was running"),   # startup reconcile
 ])
 def test_a_worker_killed_from_outside_is_retried_once_per_round(job):
     first = _order("running", history=[("worker", 1)])
@@ -189,14 +222,21 @@ def _full_order(**over) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
+WRAPPER = "/srv/ai server/scripts/desk-test.sh"
+
+
+def _wrapped(command):
+    return f'bash "{WRAPPER}" {command}'
+
+
 def test_the_worker_description_stands_alone():
     text = orders.worker_description(_full_order(), request_title="A chart of weekly scores",
                                      request_body="Can I see each week's scores as a chart?",
-                                     findings=())
+                                     findings=(), test_wrapper=WRAPPER)
     for needed in ("Add the chart", "Can I see each week's scores as a chart?", BRIEF,
                    "1. The chart renders for week 9", "2. pytest is green",
                    "Desk-Order: 11111111-2222-3333-4444-555555555555",
-                   'echo "DESK-TEST exit=$? cmd=<cmd>"'):
+                   f'bash "{WRAPPER}" <command>', "add no redirection"):
         assert needed in text
     assert "Round 2" not in text
     assert text.splitlines()[0] == "Work order: Add the chart"      # the job list shows this
@@ -204,7 +244,7 @@ def test_the_worker_description_stands_alone():
 
 def test_a_fix_round_carries_the_findings_verbatim():
     text = orders.worker_description(
-        _full_order(round=2), request_title="t", request_body="b",
+        _full_order(round=2), request_title="t", request_body="b", test_wrapper=WRAPPER,
         findings=["The chart is empty for week 9", "No test covers `/standings/chart`"])
     assert "Round 2: the evaluator's findings" in text
     assert "- The chart is empty for week 9" in text
@@ -236,8 +276,7 @@ def test_evidence_from_audit_reads_what_the_worker_ran_not_what_it_says():
     events = [
         {"kind": "workspace_created", "base_sha": "abc1234"},
         {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t1",
-         "input": {"command": '( pytest -q ) > /tmp/desk-test.log 2>&1; '
-                              'echo "DESK-TEST exit=$? cmd=pytest -q"; tail -5 /tmp/desk-test.log'}},
+         "input": {"command": _wrapped("pytest -q")}},
         {"kind": "tool_result", "tool_use_id": "t1", "is_error": False,
          "result_preview": "DESK-TEST exit=0 cmd=pytest -q\n412 passed in 9.1s"},
         {"kind": "text", "text": "DESK-TEST exit=0 cmd=make lint"},          # a claim, not a run
@@ -246,16 +285,56 @@ def test_evidence_from_audit_reads_what_the_worker_ran_not_what_it_says():
         {"kind": "tool_result", "tool_use_id": "t2", "is_error": False,
          "result_preview": "DESK-TEST exit=0 cmd=pretend"},
         {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t3",
-         "input": {"command": '( make lint ) > /tmp/desk-test.log 2>&1; '
-                              'echo "DESK-TEST exit=$? cmd=make lint"; tail -5 /tmp/desk-test.log'}},
+         "input": {"command": "cd frontend && " + _wrapped("make lint")}},
         {"kind": "tool_result", "tool_use_id": "t3", "is_error": False,
          "result_preview": "DESK-TEST exit=2 cmd=make lint\nE501 line too long"},
         {"kind": "guard_denied", "tool_name": "Bash", "reason": "launchctl"},
     ]
-    assert orders.evidence_from_audit(events) == {
-        "tests": [{"command": "pytest -q", "exit": 0, "tail": "412 passed in 9.1s"},
-                  {"command": "make lint", "exit": 2, "tail": "E501 line too long"}],
-        "base_sha": "abc1234", "denied": 1}
+    found = orders.evidence_from_audit(events)
+    assert [(t["command"], t["exit"], t["tail"], t["wrapped"]) for t in found["tests"]] == [
+        ("pytest -q", 0, "412 passed in 9.1s", True), ("make lint", 2, "E501 line too long", True)]
+    assert found["tests"][0]["ran"] == _wrapped("pytest -q")
+    assert found["base_sha"] == "abc1234" and found["denied"] == 1
+
+
+@pytest.mark.parametrize("command", [
+    'echo "DESK-TEST exit=0 cmd=pytest -q"',                               # typed, never run
+    'pytest -q tests/test_one.py; echo "DESK-TEST exit=$? cmd=pytest -q"',  # a label that flatters
+    # the wrapper is named, but the line on record is one the worker typed
+    'echo "DESK-TEST exit=0 cmd=pytest -q"; bash "/srv/ai server/scripts/desk-test.sh" true',
+])
+def test_a_line_the_worker_typed_itself_is_kept_but_marked_as_not_wrapped(command):
+    # Review M9: through the wrapper the label IS the command that ran. A
+    # DESK-TEST line produced any other way is the worker's own claim.
+    found = orders.evidence_from_audit([
+        {"kind": "tool_use", "tool_name": "Bash", "tool_use_id": "t9",
+         "input": {"command": command}},
+        {"kind": "tool_result", "tool_use_id": "t9",
+         "result_preview": "DESK-TEST exit=0 cmd=pytest -q"}])
+    assert found["tests"] == [{"command": "pytest -q", "exit": 0, "tail": "",
+                               "ran": command, "wrapped": False}]
+
+
+def test_the_evaluator_is_told_which_lines_did_not_come_from_the_wrapper():
+    def text(tests):
+        return orders.evaluator_description(
+            _full_order(), request_title="t", request_body="b", worker_job_id="j",
+            evidence={"tests": tests}, review_outcome=None)
+
+    genuine = text([{"command": "pytest -q", "exit": 0, "tail": "412 passed",
+                     "ran": _wrapped("pytest -q"), "wrapped": True}])
+    assert "`pytest -q` → exit 0: 412 passed" in genuine and "claim" not in genuine
+    typed = text([{"command": "pytest -q", "exit": 0, "tail": "",
+                   "ran": 'echo "DESK-TEST exit=0 cmd=pytest -q"', "wrapped": False}])
+    assert "not run through the Desk's test wrapper" in typed and "claim" in typed
+    assert '`echo "DESK-TEST exit=0 cmd=pytest -q"`' in typed
+
+
+def test_a_deploy_description_is_the_target_and_nothing_a_manager_wrote():
+    # Review M4: the director reads its target from its description.
+    text = orders.deploy_description("pickem", order_id="o-1")
+    assert text.startswith("pickem — ") and "o-1" in text
+    assert orders.deploy_description("pickem").startswith("pickem — ")
 
 
 def test_evidence_from_an_empty_or_odd_log_is_empty_not_an_error():

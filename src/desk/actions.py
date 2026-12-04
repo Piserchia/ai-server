@@ -15,6 +15,7 @@ ledger still needs a reader.
 
 from __future__ import annotations
 
+from pathlib import Path
 import logging
 import uuid
 from datetime import timedelta
@@ -230,12 +231,12 @@ async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = 
         if not desk.deploy_target:
             raise ActionRefused(f"desk `{desk.id}` has nothing it can deploy")
         kind = order.kind
-        description = orders.deploy_description(desk.deploy_target, request_title=title,
-                                                order_id=order.id)
+        description = orders.deploy_description(desk.deploy_target, order_id=order.id)
     elif role == "worker":
         kind = order.kind
-        description = orders.worker_description(order, request_title=title, request_body=body,
-                                                findings=findings)
+        description = orders.worker_description(
+            order, request_title=title, request_body=body, findings=findings,
+            test_wrapper=str(Path(settings.server_root) / orders.TEST_WRAPPER))
     else:
         kind = order.evaluator or orders.DEFAULT_EVALUATOR
         evidence = order.evidence or {}
@@ -361,6 +362,11 @@ def deploy_autonomy(desk: DeskSpec) -> str | None:
     target = desk.deploy_target
     if not target:
         return None
+    if desk.deploy_approval == "owner":
+        # The Desk's own, stricter rule: kept in desk.yml because a worker
+        # can edit a project's manifest and an order must not be able to
+        # loosen the rule it is checked against.
+        return "human-approval"
     if target == "server":
         return "gated-auto"
     path = settings.projects_dir / target / "manifest.yml"
@@ -396,9 +402,8 @@ async def approve_deploy(card_id: Any) -> DeskItem:
         raise ActionRefused("This desk has nothing it can deploy.")
     request = await store.get_item(card.parent_id)
     title = (request.title if request is not None else card.title) or ""
-    job = await enqueue_job(
-        orders.deploy_description(desk.deploy_target, request_title=title),
-        kind="deploy-director", created_by="web")
+    job = await enqueue_job(orders.deploy_description(desk.deploy_target),
+                            kind="deploy-director", created_by="web")
     updated = await store.update_item(card.id, {"status": "approved"})
     if request is not None and request.status == "needs_owner":
         await store.update_item(request.id, {"status": "working", "blocked_on": None,
@@ -409,6 +414,19 @@ async def approve_deploy(card_id: Any) -> DeskItem:
     await _owner_says(card.desk_id, f"Approved: deploy {desk.deploy_target} for “{title}”",
                       item_id=card.parent_id)
     return updated or card
+
+
+async def close_approval_cards(desk_id: str, request_id: Any) -> int:
+    """Dismiss the open "go on spending?" / "deploy this?" cards of a request
+    that has been cancelled or closed: there is nothing left to approve, and a
+    card whose only working button is Approve must not outlive its request."""
+    closed = 0
+    for card in await store.list_items(desk_id=desk_id, kinds=["owner_action"],
+                                       open_only=True, limit=500):
+        if card.parent_id == request_id and rules.is_approval_source(card.source_ref):
+            await store.update_item(card.id, {"status": "dismissed"})
+            closed += 1
+    return closed
 
 
 async def approve_spend(card_id: Any) -> DeskItem:
@@ -596,7 +614,8 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
 
     updated = await store.update_item(key, fields) if fields else item
     await store.log_event(item.desk_id, "owner", f"owner_{action}", item_id=key)
-    if action == "done" and str(item.source_ref or "").startswith(PM_HEALTH_PREFIX):
+    if action in ("done", "dismiss") and str(item.source_ref or "").startswith(
+            PM_HEALTH_PREFIX):
         # The owner has looked at a manager that failed three times: back to work.
         manager = await store.current_manager(item.desk_id)
         if manager is not None and manager.status == "paused":
@@ -607,6 +626,7 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
         # Its work orders stop with it, and so do their live jobs.
         for order in await store.list_orders(item_id=key, open_only=True):
             await cancel_order(order, reason="the owner cancelled the request", actor="owner")
+        await close_approval_cards(item.desk_id, key)
 
     # Tell the PM in the chat, where the owner can see what was said for them.
     if action == "answer":

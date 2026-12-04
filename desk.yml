@@ -21,7 +21,10 @@
 # skill names a work order may run, `deploy` is what `deploy-director` is told
 # to deploy. No block = the plain worker (`pm-worker`) for a desk with a
 # project. Trading execution, governors, evaluators, managers, `god` and
-# direct deploys can never be listed: the loader refuses the file.
+# direct deploys can never be listed, nor a skill that does not run in an
+# isolated clone: the loader refuses the file. `approval: owner` means a deploy
+# always needs the owner's Approve, whatever the project's own manifest says
+# (a worker can edit that file); without it the manifest's rule is followed.
 # A persona changes tone in chat only — never the content of a card.
 
 desks:
@@ -134,7 +137,7 @@ desks:
     label: Content Forge
     projects: [content-forge]
     primary: content-forge
-    orders: {kinds: [pm-worker, deploy-director], deploy: content-forge}
+    orders: {kinds: [pm-worker, deploy-director], deploy: content-forge, approval: owner}
     repos:
       # No remote on this repo, so nothing to fetch.
       - {name: content-forge, paths: ["{projects_dir}/content-forge"], fetch: false}
@@ -154,7 +157,7 @@ desks:
     label: Research and Ideas
     projects: [research, research-deep, ideas]
     primary: research
-    orders: {kinds: [pm-worker, research-report, research-deep]}
+    orders: {kinds: [pm-worker]}   # research-report / research-deep run with no isolated clone: not orderable
     repos:
       - {name: research, paths: ["{projects_dir}/research"], fetch: true}
       - {name: research-deep, paths: ["{projects_dir}/research-deep"], fetch: true}

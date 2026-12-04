@@ -377,6 +377,7 @@ Content to add (phrases pinned by the test): the "You cannot start work in this 
 - `server-patch` and `new-skill` orders: allowed from any desk (this is how a PM gets a missing tool or skill built), capped at **2 per desk per week** and **5 for `platform`**; the job runs with no `project_slug` (the server repo); these skills already stop at protected paths and open a PR — the orchestrator reads "PR lane" from the job's final message marker and turns it into an owner action instead of an evaluation. No evaluator for a PR-lane result; the Claude evaluator for a merged one.
 - `desk.yml` lists each desk's own build, report and research skills within the rule in spec §5.6; the config test rejects anything `orders.FORBIDDEN_KINDS` matches.
 - Tests: the weekly caps; a protected-path stop becomes one owner action; the knowledge desk can order `research-report` with a topic.
+- **Changed by the milestone 1 review (F2):** `research-report` and `research-deep` run with `isolation: none` — no clone, no guard hooks — so the roster loader now refuses them, and the knowledge desk orders `pm-worker` only. Before this task can list them again, each must run workspace-isolated (its own change, with its own review), or this task drops them.
 - Commit `feat(desk): platform-kind orders with weekly caps`.
 
 ### Task 15: Milestone 2 — docs, review, deploy, acceptance
@@ -394,3 +395,77 @@ Same shape as Task 12. Acceptance: one GPT-lane order lands on a project reposit
 5. `DESK_ORDERS_ENABLED` defaults to on.
 6. The first end-to-end runs — **the owner's choice, 2026-12-04** ("Docs fix, then the guard"): first, on the Props desk, correct the project's own notes that still say it is "not yet registered" (documentation only, no deploy); if that is clean, second, a guard so a player with no game log in recent weeks cannot appear on the card (code, tests and a deploy on a `gated-auto` project).
 7. The spend pause stays at the spec's $25 per request (`DESK_REQUEST_PAUSE_USD`); not asked, changeable in `.env`.
+
+## Milestone 1 as reviewed (2026-12-04)
+
+One fresh reviewer read the whole branch (`38629a5..5e8a16e`) with the Review
+Focus above and the ledger's rulings. Verdict: **LGTM with fixes** — F1 to F4
+must be fixed before merge, F5 fixed or accepted by the owner. All five were
+fixed in one pass, each from a test that failed first, with sixteen smaller
+findings that were cheap and real.
+
+| Finding | What was wrong | What it does now |
+|---|---|---|
+| F1 | A manager with nothing to change writes why in `blocked_reason`; touching the card reset the three-strikes count, so one request could wake its manager for ever | The comparison is the request's status and each order's status and round; the card's last-touched time is not in it |
+| F2 | `research-report` / `research-deep` run with no clone and no guard hooks, and a manager's free-text brief could start one | The roster loader refuses a kind whose skill is not `isolation: workspace`; the knowledge desk orders `pm-worker` only |
+| F3 | A job that reads `completed` was taken as success: a deploy director that stopped at its preflight passed its order, and a session that died on an API error went to the evaluator | A deploy order passes only when its director ended ok and enqueued a deploy job; otherwise it fails with the director's own words. A completed worker with a bad reason is retried once, then fails; out of turns goes to the evaluator |
+| F4 | An order waiting on a failed or cancelled order waited for ever and counted as alive | It fails with it, which wakes the manager to plan both again |
+| F5 | The rule "this project's deploys need the owner" lived only in the project's manifest, which a worker can edit | `desk.yml` can say `approval: owner`, which wins without reading the manifest; content-forge has it. The worker skill names the manifest's `delivery:` block as the owner's |
+| F6 | A review wake suppressed that desk's standup for twenty hours | Only a standup does |
+
+Smaller ones fixed in the same pass: a verdict recorded between two reads
+could be overwritten (M1); the kill switch logged a traceback every minute
+(M2); the six-order refusal told the manager to cancel a finished order (M3);
+a manager could write a card under the Desk's own `desk:` prefix, which showed
+an Approve button (M4); a request just parked on the owner for spend could be
+moved to `verifying` (M5); a job the runner reconciled at startup was not
+treated as stopped from outside (M7); rows that never started used up the
+daily cap (M8); the test label was whatever the worker typed (M9); the
+dispatch tool could start a worker or an evaluator (M10); approval cards
+outlived a cancelled request, and Dismiss on the health card did not resume
+the manager (M11); a review job killed by a restart counted against the
+request (M12a); gaps in the manager's skill (M13); four stale doc lines
+(M14); four guards no test pinned (M15); and the test idiom (M16, below).
+
+**The test wrapper (M9 + M16).** The plan's shell idiom wrote a log file. The
+workspace guard counts any `>` in a command as a write — `2>&1` included —
+and refuses a command that has one and also names a path under the production
+checkout, which a project with an in-place virtualenv does in every test
+command. The first rewrite (no file, still `2>&1`) was refused by the real
+guard too. So a worker now runs tests through `scripts/desk-test.sh`, whose
+path is in its brief: no redirection in the worker's command, and the label
+after `cmd=` is written by the script from what really ran. A `DESK-TEST`
+line produced any other way is recorded and shown to the evaluator as the
+worker's claim. The guard itself (`src/runner/guards.py`, protected) is
+unchanged.
+
+Deferred, with the reason each is safe to ship:
+
+1. `list_orders(limit=2000)` is oldest first; check notes and review triggers
+   would lose the newest orders past 2,000 rows (M6). Far from reachable.
+2. `unproductive_wakes` is not reset when a parked request is put back to work
+   outside a review; `order_note` keeps naming an old failed order while its
+   replacement runs; a manager can close a request and re-record the same
+   message, resetting the six-order and $25 limits (the daily cap still
+   holds) (M12b).
+3. A review wake held by a guard (budget, pause, queue, cap) shows only in
+   the runner log, not in the request's check note (F7b).
+4. The workspace guard does not deny `psql` writes, and the read-only guard
+   allows `cat <server>/.env`. Both predate this branch and both guards are
+   protected files.
+5. Both rounds of an order share one `Desk-Order:` trailer; the evaluator
+   tells "this round" apart by the starting commit.
+6. An approved deploy's director job is filed under the platform, and nothing
+   wakes the project's manager when it ends: delivery waits for the two-hour
+   stalled trigger.
+7. The deploy approval card has no what's-deploying summary (spec §5.6).
+8. The $25 pause is soft: parallel workers can pass it before the first cost
+   is stamped.
+9. A worker that writes its own file named `scripts/desk-test.sh` and runs
+   that would have its line counted as wrapped. The threat here is a sloppy
+   label, not a hostile worker; the evaluator re-checks from the commits.
+
+The owner's, not a code change: the weekly office budget was $29.12 of $40 on
+2026-12-04 and evaluators now count toward it (`DESK_WEEKLY_BUDGET_USD`, in
+the protected `.env`). Until it is raised, a system wake can be held with
+"weekly desk budget used"; the owner's own messages still wake a manager.

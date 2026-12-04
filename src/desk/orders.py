@@ -60,8 +60,25 @@ TRANSIENT_REASONS: frozenset[str] = frozenset({"api_error", "timeout", "interrup
                                                "rate_limited"})
 _LIVE_JOB = ("queued", "deferred", "running", "awaiting_user")
 
-TEST_IDIOM = ('( <cmd> ) > /tmp/desk-test.log 2>&1; echo "DESK-TEST exit=$? cmd=<cmd>"; '
-              'tail -5 /tmp/desk-test.log')
+# Every test of a work order is run through this script (path relative to the
+# server root), which prints `DESK-TEST exit=<code> cmd=<what it ran>` first.
+# A script, not a shell idiom: the workspace guard treats any `>` — `2>&1`
+# included — as a write, and refuses a command that has one and also names a
+# path under the production checkout (an in-place project's virtualenv).
+TEST_WRAPPER = "scripts/desk-test.sh"
+
+
+def test_command(wrapper: str) -> str:
+    """What a worker types to run one test: `wrapper` is the absolute path of
+    the server's `TEST_WRAPPER` (production's has a space in it)."""
+    return f'bash "{wrapper}" <command>'
+
+
+test_command.__test__ = False       # a name pytest would otherwise collect
+
+
+# How a job that reads `completed` really ended (`jobs.terminal_reason`).
+_OK_REASONS = (None, "", "ok")
 _TEST_LINE = re.compile(r"^DESK-TEST exit=(\d+) cmd=(.*)$")
 
 
@@ -124,8 +141,9 @@ def validate_order(fields: dict[str, Any], *, allowed_kinds: Sequence[str],
         errors.append("depends_on names an order that is not part of this request: "
                       + ", ".join(unknown))
     if open_orders_on_item >= per_request_cap:
-        errors.append(f"this request already has {per_request_cap} orders, which is the limit; "
-                      f"cancel one or finish the request")
+        errors.append(f"this request already has {per_request_cap} orders, which is the "
+                      f"limit. If it still is not done, set it `needs_owner` and say in "
+                      f"`blocked_reason` what is in the way")
     return errors
 
 
@@ -146,7 +164,10 @@ def transient(job: Any) -> bool:
     """True when the job died for a reason that says nothing about the work."""
     if getattr(job, "terminal_reason", None) in TRANSIENT_REASONS:
         return True
-    return "exit code 143" in str(getattr(job, "error_message", "") or "")
+    message = str(getattr(job, "error_message", "") or "").lower()
+    # 143 = SIGTERM from a runner restart; "runner restarted" is what the
+    # startup reconciliation writes on a row it found still `running`.
+    return "exit code 143" in message or "runner restarted" in message
 
 
 def attempts(order: Any, role: str) -> int:
@@ -166,12 +187,15 @@ def current_verdict(order: Any) -> str | None:
 
 
 def next_step(order: Any, *, worker_job: Any, eval_job: Any, deps_passed: bool,
-              deps_failed: bool) -> Step:
+              deps_failed: bool, deploy_dispatched: bool = False) -> Step:
     """Pure. What the tick should do with this order now. `worker_job` and
-    `eval_job` are the order's current jobs (or None)."""
+    `eval_job` are the order's current jobs (or None). `deploy_dispatched`:
+    for a deploy order, whether its director job enqueued a deploy job."""
     if order.status == "queued":
         if deps_failed:
-            return Step("wait", "an order it depends on failed")
+            # Left waiting it would count as alive for ever, and nothing
+            # would wake the manager to re-plan.
+            return Step("fail", "an order it depends on failed or was cancelled")
         if not deps_passed:
             return Step("wait", "waits on an earlier order")
         return Step("start_worker")
@@ -181,15 +205,32 @@ def next_step(order: Any, *, worker_job: Any, eval_job: Any, deps_passed: bool,
             return Step("fail", "its worker job cannot be found")
         if worker_job.status in _LIVE_JOB:
             return Step("wait")
-        if worker_job.status == "completed":
-            return Step("pass") if order.kind in NO_EVALUATOR_KINDS else Step("start_evaluator")
         if worker_job.status == "cancelled":
             return Step("fail", "its worker job was cancelled")
         why = worker_job.terminal_reason or "error"
-        if transient(worker_job):
+        deploy = order.kind in NO_EVALUATOR_KINDS
+        if worker_job.status == "completed":
+            # `completed` is not `succeeded`: the runner records some sessions
+            # that died (an API error on the last turn) as completed, with a
+            # reason that says otherwise.
+            ended_ok = worker_job.terminal_reason in _OK_REASONS
+            if deploy:
+                if ended_ok and deploy_dispatched:
+                    return Step("pass")
+                if ended_ok:
+                    return Step("fail", "the deploy director did not dispatch a deploy")
+                if worker_job.terminal_reason == "max_turns":
+                    return Step("fail", "the deploy director ran out of turns")
+            elif ended_ok or worker_job.terminal_reason == "max_turns":
+                # Out of turns: whatever it pushed is judged, and the
+                # evaluator's findings guide the fix round.
+                return Step("start_evaluator")
+        if transient(worker_job) or worker_job.status == "completed":
+            what = ("was stopped from outside" if transient(worker_job)
+                    else "ended without finishing")
             if attempts(order, "worker") < ATTEMPTS_PER_ROUND:
-                return Step("retry_worker", f"the worker was stopped from outside ({why})")
-            return Step("fail", f"the worker was stopped from outside twice ({why})")
+                return Step("retry_worker", f"the worker {what} ({why})")
+            return Step("fail", f"the worker {what} twice ({why})")
         return Step("fail", f"the worker failed ({why})")
 
     if order.status == "evaluating":
@@ -219,9 +260,10 @@ def _numbered(lines: Sequence[Any]) -> str:
 
 
 def worker_description(order: Any, *, request_title: str, request_body: str,
-                       findings: Sequence[str]) -> str:
+                       findings: Sequence[str], test_wrapper: str) -> str:
     """The whole job description of a worker. A session sees its description
-    and nothing else of the job, so this must stand alone."""
+    and nothing else of the job, so this must stand alone. `test_wrapper` is
+    the absolute path of the server's `TEST_WRAPPER`."""
     parts = [
         f"Work order: {order.title}",
         f"Desk-Order: {order.id}",
@@ -250,8 +292,11 @@ def worker_description(order: Any, *, request_title: str, request_body: str,
         "## How this order is checked",
         f"- Every commit you make carries this trailer on its own line: "
         f"`Desk-Order: {order.id}`",
-        "- Run each test or check through this idiom, so the result is on record:",
-        f"  `{TEST_IDIOM}`",
+        "- Run each test or check through the Desk's test wrapper, one per call, so the "
+        "result is on record:",
+        f"  `{test_command(test_wrapper)}`",
+        "  Give it the bare command (or one quoted shell line). It captures both output "
+        "streams itself: add no redirection (`>`, `2>&1`) of your own.",
         "- Push before you finish: your clone is deleted afterwards.",
     ]
     return "\n".join(parts)
@@ -264,7 +309,13 @@ def _evidence_lines(evidence: dict[str, Any] | None) -> list[str]:
     lines = []
     for test in tests:
         tail = f": {test.get('tail')}" if test.get("tail") else ""
-        lines.append(f"- `{test.get('command')}` → exit {test.get('exit')}{tail}")
+        line = f"- `{test.get('command')}` → exit {test.get('exit')}{tail}"
+        if not test.get("wrapped"):
+            # Through the wrapper the label is the command that ran. This line
+            # was produced some other way, so its label is whatever was typed.
+            line += (" — not run through the Desk's test wrapper, so this line is only "
+                     f"the worker's claim; its shell was given: `{test.get('ran') or '?'}`")
+        lines.append(line)
     return lines
 
 
@@ -303,13 +354,14 @@ def evaluator_description(order: Any, *, request_title: str, request_body: str,
     return "\n".join(parts)
 
 
-def deploy_description(target: str, *, request_title: str, order_id: Any = None) -> str:
+def deploy_description(target: str, *, order_id: Any = None) -> str:
     """The job description of a `deploy-director` job. The director reads its
-    target — `server` or a project slug — from the START of its description."""
-    title = " ".join((request_title or "").split())
+    target — `server` or a project slug — from the START of its description,
+    so nothing a manager or the owner typed goes into it: only the target
+    from desk.yml and an id."""
     who = (f"work order {order_id}" if order_id is not None
            else "approved by the owner on the Project Desk")
-    return f"{target} — deploy requested from the Project Desk for “{title}” ({who})"
+    return f"{target} — deploy requested from the Project Desk ({who})"
 
 
 # ── What the audit log proves ───────────────────────────────────────────────
@@ -317,8 +369,10 @@ def deploy_description(target: str, *, request_title: str, order_id: Any = None)
 
 def evidence_from_audit(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Pure. What a worker job's audit log shows it actually ran: every Bash
-    call that used the DESK-TEST idiom, with the exit code its own shell
-    printed. A line in the worker's prose is a claim and is ignored."""
+    call whose output began with a DESK-TEST line, with the exit code on it.
+    `wrapped` says the line came from the Desk's test wrapper and nothing the
+    worker typed; `ran` is what the shell was given. A line in the worker's
+    prose is a claim and is ignored."""
     commands: dict[str, str] = {}
     tests: list[dict[str, Any]] = []
     base_sha: str | None = None
@@ -331,15 +385,21 @@ def evidence_from_audit(events: Sequence[dict[str, Any]]) -> dict[str, Any]:
             denied += 1
         elif kind == "tool_use" and event.get("tool_name") == "Bash":
             command = (event.get("input") or {}).get("command") or ""
-            if "DESK-TEST" in command and event.get("tool_use_id"):
+            if (TEST_WRAPPER in command or "DESK-TEST" in command) \
+                    and event.get("tool_use_id"):
                 commands[event["tool_use_id"]] = command
         elif kind == "tool_result" and event.get("tool_use_id") in commands:
             lines = str(event.get("result_preview") or "").splitlines()
             found = _TEST_LINE.match(lines[0].strip()) if lines else None
             if found:
                 tail = rules.clip("\n".join(lines[1:]).strip(), 400) or ""
+                command = commands[event["tool_use_id"]]
                 tests.append({"command": found.group(2).strip(), "exit": int(found.group(1)),
-                              "tail": tail})
+                              "tail": tail, "ran": rules.clip(command, 300) or "",
+                              # A wrapped call has no reason to contain the
+                              # marker itself: the script prints it.
+                              "wrapped": TEST_WRAPPER in command
+                              and "DESK-TEST" not in command})
     return {"tests": tests, "base_sha": base_sha, "denied": denied}
 
 

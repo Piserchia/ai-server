@@ -37,8 +37,11 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   `desk_id` is a key of `desk.yml`, not a foreign key.
 - **`desk.yml`** — static facts per desk: projects, repos, skill prefixes,
   documents to read first, PM name and voice, bench, launch cards, and
-  `orders:` — the kinds of work that desk's manager may order and its deploy
-  target.
+  `orders:` — the kinds of work that desk's manager may order, its deploy
+  target, and `approval: owner` where a deploy always needs the owner
+  whatever the project's manifest says (`DeskSpec.deploy_approval`). The
+  loader refuses a kind whose skill does not exist or does not run in an
+  isolated clone (`isolation: workspace`), the deploy director excepted.
 - **Orchestrator** (the tick's `orders` step, phase 2) — every open work
   order moves at most one step per tick. `orders.next_step` decides, the
   tick performs: `queued → running` (worker job) `→ evaluating` (evaluator
@@ -46,6 +49,18 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   on a first `fail` verdict back to `running` as round 2 with the findings
   verbatim, or `→ failed`. Each transition is CLAIMED with
   `store.update_order(expect_status=…)` before its job is created.
+  `completed` is not `succeeded`: a worker job that reads completed with a
+  reason other than ok or `max_turns` is retried once and then fails; out of
+  turns goes to the evaluator. An order whose dependency failed or was
+  cancelled fails with it.
+- **Test evidence** — a worker runs every test through
+  `scripts/desk-test.sh` (`orders.TEST_WRAPPER`; its absolute path is in the
+  worker's brief), which prints `DESK-TEST exit=<code> cmd=<what ran>`
+  first. `orders.evidence_from_audit` reads that line back from the job's
+  audit log; each entry carries `ran` (what the shell was given) and
+  `wrapped` (false = the worker typed the line itself, and the evaluator is
+  told so). A script and not a shell idiom because the workspace guard
+  counts any `>`, `2>&1` included, as a write.
 - **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
   run, collects commits every 10 minutes, writes each open request's check
   note in words, re-wakes a PM whose owner message went unanswered (3 tries),
@@ -59,7 +74,10 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   (`payload.desk.triggers`, shown by `desk_brief`). When the job ends the
   tick compares `rules.review_fingerprint` before and after: unchanged is
   an unproductive wake and the request waits 30 min, then 2 h; after three
-  it becomes `needs_owner` and waking stops.
+  it becomes `needs_owner` and waking stops. The fingerprint is the
+  request's status and each order's status and round — NOT the card's
+  last-touched time, so a manager that only writes why it is stuck still
+  counts as unproductive. A review job that did not complete is not scored.
 - **PM** — one skill, `pm`, for every desk. Identity comes from the ledger
   through `desk_brief`. Read-only (INV-20), workspace clone, its only write
   channel is the `desk` MCP tools, scoped to the desk in its job payload.
@@ -100,7 +118,7 @@ three roles only a worker's clone gets the project's `delivery.env_files`.
 | Setting (`.env`) | Default | Meaning |
 |---|---|---|
 | `DESK_ENABLED` | `1` | `0` = kill switch: the tick does nothing, every Desk POST answers 409, reads still work |
-| `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of desk sessions (kind `pm`) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
+| `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of the office's own sessions (managers and evaluators, by role) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
 | `DESK_SYSTEM_WAKES_PER_DAY` | `6` | Cap on tick-initiated wakes per desk per UTC day |
 | `DESK_ALERTS_ENABLED` | `1` | `0` = no Telegram message for urgent "Needs you" cards; nothing else changes |
 | `DESK_ORDERS_ENABLED` | `1` | `0` = no work order is opened or advanced; running jobs finish; boards and chat keep working |
@@ -127,11 +145,14 @@ three roles only a worker's clone gets the project's `delivery.env_files`.
 - The orchestrator owns retries of an order's jobs (the runner's escalation chain skips Desk jobs): a worker killed from outside (`interrupted`, `api_error`, `timeout`, exit 143 — every deploy does this) runs once more in the same round; an evaluator that ends without a verdict runs once more; anything else fails the order to the manager.
 - New work is HELD, with the reason written on the order (`evidence.held`) and shown in the check note, while: the Claude window is paused; the desk has started `DESK_WORKER_JOBS_PER_DAY` worker jobs today; the request passed its spend limit (`desk_items.spend_ok_usd` or `DESK_REQUEST_PAUSE_USD`) — which raises ONE owner action (`source_ref = desk:spend:<request id>`) and parks the request on the owner until `actions.approve_spend`. Jobs already running finish.
 - A request whose orders have all passed becomes `verifying` (the manager checks it as a whole). A request cancelled by the owner takes its open orders and their live jobs with it. A request `delivered` for 7 days with no feedback is closed.
-- Three failed manager jobs in a row (`desk_managers.failed_streak`) pause that manager and raise ONE high-severity owner action (`source_ref = desk:pm-health:<desk>`, so it also goes out as an urgent alert). The owner's Done on that card resumes the manager. A paused manager is woken by nothing.
+- Three failed manager jobs in a row (`desk_managers.failed_streak`) pause that manager and raise ONE high-severity owner action (`source_ref = desk:pm-health:<desk>`, so it also goes out as an urgent alert). The owner's Done or Dismiss on that card resumes the manager. A paused manager is woken by nothing.
 - A review wake is a system wake: it obeys the Claude pause, the queue-depth guard, the per-desk daily cap and the weekly overhead budget, and at most one `pm` job per desk is queued.
 - **Deploys follow each project's own rule** (owner, 2026-12-03). A `deploy-director` order is opened only when `actions.deploy_autonomy(desk)` is `gated-auto` (read from the project's manifest; `server` counts as gated-auto). `human-approval`, `manual-only` and an unreadable manifest (`unknown`) refuse the order and raise ONE owner action per request (`source_ref = desk:deploy:<request id>`), parking the request on the owner. This check is the only thing between an order and such a project's production: the runner's own deploy gate classifies a Desk job as human-triggered (spec §12).
 - **Approve is the owner's.** `item_action(…, "approve")` exists for exactly two cards — a spend question (`approve_spend`) and a deploy question (`approve_deploy`, which enqueues `deploy-director` with `created_by="web"`, the owner's own job). No desk tool approves anything.
-- A deploy order has no evaluator and passes when its director job completes, which means DISPATCHED: the redeploy itself is the director's child job. The manager checks that job before saying something is live.
+- A deploy order has no evaluator. It passes only when its director job ended ok AND enqueued a child job (`store.has_child_job`): DISPATCHED, not deployed — the redeploy itself is that child. A director that stopped at its preflight fails the order with what it said. The manager checks the redeploy job before saying something is live.
+- **`desk.yml` can only tighten a deploy rule.** `orders.approval: owner` makes `actions.deploy_autonomy` answer `human-approval` without reading the project's manifest (a worker can edit that file). content-forge has it.
+- **`desk:` is the Desk's own `source_ref` prefix.** `upsert_item` / `update_item` refuse to write one and refuse to change a card that has one; only the tick and the owner's actions touch those cards. Cancelling or closing a request dismisses its open spend and deploy cards (`actions.close_approval_cards`).
+- A deploy job's description is the target from `desk.yml` and an id — nothing a manager or the owner typed (the director reads its target from the start of its description).
 - The tick must never return or raise out of `desk_loop`: the runner treats that as a crash and restarts.
 - The app never puts ledger text through an HTML parser (`tests/test_desk_app_static.py`).
 - Money on any surface is list-equivalent: `cost_usd_list`, `week_usd`.

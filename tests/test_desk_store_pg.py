@@ -499,3 +499,21 @@ async def test_a_requests_approved_spend_is_stored(pg_ledger):
     assert item.spend_ok_usd is None
     updated = await store.update_item(item.id, {"spend_ok_usd": 37.5})
     assert float(updated.spend_ok_usd) == pytest.approx(37.5)
+
+
+async def test_phase_2_review_fixes_in_sql(pg_ledger):
+    def payload(role):
+        return {"desk": {"role": role, "desk_id": "atlas"}}
+
+    parent = await _job(pg_ledger, kind="deploy-director", payload=payload("worker"))
+    lonely = await _job(pg_ledger, kind="deploy-director", payload=payload("worker"))
+    await _job(pg_ledger, kind="project-redeploy", created_by="dispatch-mcp",
+               payload={"project_slug": "atlas"}, parent_job_id=parent.id)
+    assert await store.has_child_job(parent.id) is True
+    assert await store.has_child_job(lonely.id) is False
+    # a worker row cancelled before it ever started is not a job the desk ran
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="cancelled")
+    await _job(pg_ledger, kind="pm-worker", payload=payload("worker"), status="cancelled",
+               started_at=datetime.now(timezone.utc))
+    since = datetime.now(timezone.utc) - timedelta(hours=1)
+    assert await store.worker_jobs_since("atlas", since) == 3      # two directors + the started one

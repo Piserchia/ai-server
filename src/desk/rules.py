@@ -32,7 +32,7 @@ ITEM_STATUSES: dict[str, tuple[str, ...]] = {
     "request": ("open", "planned", "working", "verifying", "delivered", "closed",
                 "blocked", "needs_owner", "cancelled"),
     "workstream": ("working", "blocked", "closed", "cancelled"),
-    "owner_action": ("open", "done", "dismissed"),
+    "owner_action": ("open", "done", "dismissed", "approved"),
     "proposal": ("open", "approved", "dismissed"),
 }
 TERMINAL_STATUSES: tuple[str, ...] = ("closed", "cancelled", "done", "dismissed", "approved")
@@ -319,6 +319,7 @@ def board_column(item: Any) -> str | None:
     return None
 
 
+RESERVED_SOURCE_PREFIX = "desk:"          # cards only the Desk itself raises; no manager may write one
 SPEND_SOURCE_PREFIX = "desk:spend:"     # an OPEN card with this source_ref = paused for spend
 DEPLOY_SOURCE_PREFIX = "desk:deploy:"   # "may this request's work be deployed?" — owner only
 DELIVERED_CLOSE_DAYS = 7                 # a delivery with no feedback closes its request
@@ -421,10 +422,23 @@ def review_triggers(item: Any, orders: list[Any], *, now: datetime,
 
 def review_fingerprint(item: Any, orders: list[Any]) -> str:
     """What a review wake could have changed, as one comparable string: the
-    request's status and last-touched time, and every order's status and
-    round. Unchanged after the manager's session = an unproductive wake."""
+    request's status, and every order's status and round. Unchanged after
+    the manager's session = an unproductive wake.
+
+    The card's last-touched time is deliberately NOT part of it: a manager
+    with nothing to change is told to write why in `blocked_reason`, and if
+    that counted as progress the three-strikes rule could never be reached."""
     rows = sorted(f"{o.id}:{o.status}:{o.round}" for o in orders)
-    return f"{item.status}|{_aware(item.updated_at).isoformat()}|{';'.join(rows)}"
+    return f"{item.status}|{';'.join(rows)}"
+
+
+def is_reserved_source(source_ref: Any) -> bool:
+    return str(source_ref or "").strip().lower().startswith(RESERVED_SOURCE_PREFIX)
+
+
+def is_approval_source(source_ref: Any) -> bool:
+    ref = str(source_ref or "")
+    return ref.startswith(SPEND_SOURCE_PREFIX) or ref.startswith(DEPLOY_SOURCE_PREFIX)
 
 
 def week_overhead_ok(spent_usd: float, budget_usd: float) -> bool:

@@ -24,6 +24,7 @@ import yaml
 
 from src.config import settings
 from src.desk import orders
+from src.registry import skills as skills_registry
 
 DESK_FILE_NAME = "desk.yml"
 DEFAULT_DESK = "platform"          # spec §5.2: a job that matches no desk belongs here
@@ -76,6 +77,9 @@ class DeskSpec:
     active: bool
     order_kinds: tuple[str, ...] = ()      # what this desk's manager may order (spec §5.6)
     deploy_target: str | None = None       # what `deploy-director` is told; None = no deploys
+    # "owner": a deploy always needs the owner's Approve, whatever the project's
+    # own manifest says (a worker can edit that file). "manifest": follow it.
+    deploy_approval: str = "manifest"
 
 
 # ── Parsing ─────────────────────────────────────────────────────────────────
@@ -99,17 +103,22 @@ def _strs(value: Any, desk_id: str, field: str) -> tuple[str, ...]:
     return tuple(v.strip() for v in value if v.strip())
 
 
-_ORDER_KEYS = frozenset({"kinds", "deploy"})
+_ORDER_KEYS = frozenset({"kinds", "deploy", "approval"})
 _DEPLOY_KIND = "deploy-director"
+_APPROVALS = ("manifest", "owner")
 
 
-def _orders(value: Any, desk_id: str, has_project: bool) -> tuple[tuple[str, ...], str | None]:
-    """A desk's `orders:` block → (kinds, deploy target). No block means the
-    plain worker for a desk that has a project and nothing for one that does
-    not (the server itself is ordered through platform kinds). A kind that
-    may never be ordered is refused here, at load, whatever the board says."""
+def _orders(value: Any, desk_id: str, has_project: bool,
+            skills_dir: Path | None = None) -> tuple[tuple[str, ...], str | None, str]:
+    """A desk's `orders:` block → (kinds, deploy target, deploy approval). No
+    block means the plain worker for a desk that has a project and nothing
+    for one that does not (the server itself is ordered through platform
+    kinds). Refused here, at load, whatever a board says: a kind that may
+    never be ordered, and a kind whose skill does not run in an isolated
+    clone — a manager's free-text brief must never start a session with no
+    clone and no guard hooks."""
     if value is None:
-        return ((orders.DEFAULT_KIND,) if has_project else ()), None
+        return ((orders.DEFAULT_KIND,) if has_project else ()), None, "manifest"
     if not isinstance(value, dict):
         raise DeskConfigError(f"desk `{desk_id}`: `orders` must be a mapping")
     unknown = sorted(set(value) - _ORDER_KEYS)
@@ -122,6 +131,20 @@ def _orders(value: Any, desk_id: str, has_project: bool) -> tuple[tuple[str, ...
     for kind in kinds:
         if orders.is_forbidden_kind(kind):
             raise DeskConfigError(f"desk `{desk_id}`: `{kind}` may not be ordered from the Desk")
+        if kind in orders.NO_EVALUATOR_KINDS:
+            continue                    # the deploy director: read-only, runs no brief
+        skill = skills_registry.load(kind, skills_dir)
+        if skill is None:
+            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` is listed but there is no skill "
+                                  f"of that name")
+        if skill.isolation != "workspace":
+            raise DeskConfigError(
+                f"desk `{desk_id}`: `{kind}` cannot be ordered: it does not run in an isolated "
+                f"clone (isolation: {skill.isolation or 'none'})")
+    approval = str(value.get("approval") or "manifest").strip()
+    if approval not in _APPROVALS:
+        raise DeskConfigError(
+            f"desk `{desk_id}`: `orders.approval` must be one of {', '.join(_APPROVALS)}")
     deploy = str(value.get("deploy") or "").strip() or None
     if _DEPLOY_KIND in kinds and deploy is None:
         raise DeskConfigError(
@@ -130,7 +153,7 @@ def _orders(value: Any, desk_id: str, has_project: bool) -> tuple[tuple[str, ...
     if deploy is not None and _DEPLOY_KIND not in kinds:
         raise DeskConfigError(
             f"desk `{desk_id}`: `orders.deploy` is set but `{_DEPLOY_KIND}` is not in its kinds")
-    return kinds, deploy
+    return kinds, deploy, approval
 
 
 def _persona(value: Any, desk_id: str, field: str) -> Persona:
@@ -183,8 +206,9 @@ def _seed(value: Any, desk_id: str) -> SeedCard:
     return card
 
 
-def parse_desks(raw: Any) -> dict[str, DeskSpec]:
-    """Pure. Turn the parsed YAML into validated specs, in file order."""
+def parse_desks(raw: Any, skills_dir: Path | None = None) -> dict[str, DeskSpec]:
+    """Turn the parsed YAML into validated specs, in file order. `skills_dir`
+    is where an ordered kind's skill is looked up (default: the server's)."""
     if not isinstance(raw, dict) or not isinstance(raw.get("desks"), dict) or not raw["desks"]:
         raise DeskConfigError("desk.yml needs a non-empty `desks:` mapping")
     desks: dict[str, DeskSpec] = {}
@@ -220,7 +244,8 @@ def parse_desks(raw: Any) -> dict[str, DeskSpec]:
         repos = tuple(_repo(r, desk_id) for r in (body.get("repos") or []))
         if not repos:
             raise DeskConfigError(f"desk `{desk_id}` needs at least one repo")
-        order_kinds, deploy_target = _orders(body.get("orders"), desk_id, primary is not None)
+        order_kinds, deploy_target, deploy_approval = _orders(
+            body.get("orders"), desk_id, primary is not None, skills_dir)
         desks[desk_id] = DeskSpec(
             id=desk_id,
             label=str(body.get("label") or desk_id).strip(),
@@ -235,6 +260,7 @@ def parse_desks(raw: Any) -> dict[str, DeskSpec]:
             active=bool(body.get("active", False)),
             order_kinds=order_kinds,
             deploy_target=deploy_target,
+            deploy_approval=deploy_approval,
         )
     return desks
 
@@ -258,7 +284,8 @@ def load_desks(path: Path | None = None) -> dict[str, DeskSpec]:
         raw = yaml.safe_load(path.read_text())
     except yaml.YAMLError as exc:
         raise DeskConfigError(f"desk config at {path} is not valid YAML: {exc}") from exc
-    desks = parse_desks(raw)
+    beside = path.parent / "skills"
+    desks = parse_desks(raw, beside if beside.is_dir() else None)
     _cache.clear()
     _cache[key] = desks
     return desks

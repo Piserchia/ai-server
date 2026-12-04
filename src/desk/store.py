@@ -588,8 +588,21 @@ async def worker_jobs_since(desk_id: str, since: datetime) -> int:
     """How many worker jobs this desk has had enqueued since `since`."""
     async with async_session() as s:
         jobs = await _desk_jobs(s, since)
+    # A row cancelled before it ever started (the queue could not be reached)
+    # is not a job the desk ran, and must not use up the day's allowance.
     return sum(1 for j in jobs if rules.desk_role(j.payload, j.created_by) == "worker"
-               and _job_desk_id(j) == desk_id)
+               and _job_desk_id(j) == desk_id
+               and not (j.status == JobStatus.cancelled.value and j.started_at is None))
+
+
+@_ledger
+async def has_child_job(job_id: Any) -> bool:
+    """Did this job enqueue another (through the dispatch tool)? A deploy
+    director that stopped at its preflight has none."""
+    async with async_session() as s:
+        found = (await s.execute(
+            select(Job.id).where(Job.parent_job_id == _uuid(job_id)).limit(1))).first()
+    return found is not None
 
 
 @_ledger

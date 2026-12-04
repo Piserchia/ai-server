@@ -173,20 +173,22 @@ def test_the_production_checkout_is_never_fetched_by_the_collector():
 # ── what a desk may order (phase 2) ─────────────────────────────────────────
 
 _ORDERS = """    orders:
-      kinds: [pm-worker, deploy-director, research-report]
+      kinds: [pm-worker, deploy-director]
       deploy: alpha
+      approval: owner
 """
 
 
 def test_orders_block_parses(tmp_path):
     desk = load_desks(_write(tmp_path, _MINIMAL + _ORDERS))["alpha"]
-    assert desk.order_kinds == ("pm-worker", "deploy-director", "research-report")
-    assert desk.deploy_target == "alpha"
+    assert desk.order_kinds == ("pm-worker", "deploy-director")
+    assert desk.deploy_target == "alpha" and desk.deploy_approval == "owner"
 
 
 def test_orders_default_is_the_plain_worker_for_a_desk_with_a_project(tmp_path):
     desk = load_desks(_write(tmp_path, _MINIMAL))["alpha"]
     assert desk.order_kinds == ("pm-worker",) and desk.deploy_target is None
+    assert desk.deploy_approval == "manifest"
     no_project = _MINIMAL.replace("projects: [alpha]", "projects: []").replace(
         "primary: alpha", "primary: null")
     assert load_desks(_write(tmp_path, no_project))["alpha"].order_kinds == ()
@@ -202,6 +204,13 @@ def test_orders_default_is_the_plain_worker_for_a_desk_with_a_project(tmp_path):
     ("    orders: {kinds: [pm-worker, deploy-director]}\n", "alpha.*deploy-director.*deploy"),
     ("    orders: {kinds: [pm-worker], deploy: alpha}\n", "alpha.*deploy.*deploy-director"),
     ("    orders: {kinds: pm-worker}\n", "alpha.*kinds.*list"),
+    # Review F2: a skill that runs with no clone and no guard hooks must not be
+    # startable from a manager's free-text brief.
+    ("    orders: {kinds: [pm-worker, research-report]}\n", "alpha.*research-report.*isolat"),
+    ("    orders: {kinds: [pm-worker, research-deep]}\n", "alpha.*research-deep.*isolat"),
+    ("    orders: {kinds: [pm-worker, no-such-skill]}\n", "alpha.*no-such-skill.*no skill"),
+    ("    orders: {kinds: [pm-worker, deploy-director], deploy: alpha, approval: sometimes}\n",
+     "alpha.*approval"),
     ("    orders: [pm-worker]\n", "alpha.*orders.*mapping"),
 ])
 def test_orders_block_errors(tmp_path, block, message):
@@ -216,8 +225,12 @@ def test_repo_file_order_lists():
                  "content-forge"):
         assert desks[slug].order_kinds == ("pm-worker", "deploy-director"), slug
         assert desks[slug].deploy_target == slug
-    assert desks["knowledge"].order_kinds == ("pm-worker", "research-report", "research-deep")
+    assert desks["knowledge"].order_kinds == ("pm-worker",)
     assert desks["knowledge"].deploy_target is None
+    # Review F5: the rule that a deploy needs the owner is kept HERE, outside
+    # the project, for the one project whose manifest says so today.
+    assert desks["content-forge"].deploy_approval == "owner"
+    assert desks["sportsbetting"].deploy_approval == "manifest"
     # the server itself is ordered through platform kinds, which arrive in milestone 2
     assert desks["platform"].order_kinds == () and desks["platform"].deploy_target is None
     assert not [k for d in desks.values() for k in d.order_kinds if orders.is_forbidden_kind(k)]
