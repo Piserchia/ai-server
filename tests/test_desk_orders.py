@@ -533,3 +533,54 @@ def test_the_note_to_a_retry_does_not_guess_why_nothing_was_pushed():
         _full_order(), request_title="t", request_body="b", findings=(), test_wrapper=WRAPPER,
         earlier="the worker ended without finishing (provider_refused)")
     assert "ran out of time" not in text and "(provider_refused)" in text
+
+
+# ── a failed order the manager has re-planned around (second real request) ───
+
+
+def _at(status, created_min, finished_min=None, **over):
+    from datetime import datetime, timedelta, timezone
+    base = datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc)
+    return SimpleNamespace(
+        id=over.pop("id", None) or __import__("uuid").uuid4(), status=status,
+        created_at=base + timedelta(minutes=created_min),
+        updated_at=base + timedelta(minutes=finished_min or created_min),
+        finished_at=None if finished_min is None else base + timedelta(minutes=finished_min),
+        verdict=over.pop("verdict", None), depends_on=[], evidence={}, **over)
+
+
+def test_a_failed_order_is_superseded_by_one_opened_after_it_failed():
+    failed = _at("failed", 0, 60)
+    later = _at("running", 63)
+    earlier = _at("passed", 5, 40)              # opened BEFORE the failure: not a re-plan
+    cancelled = _at("cancelled", 70, 71)
+    assert orders.superseded(failed, [failed, later]) is True
+    assert orders.superseded(failed, [failed, earlier]) is False
+    assert orders.superseded(failed, [failed, cancelled]) is False     # a cancelled one replaces nothing
+    assert orders.superseded(failed, [failed]) is False
+    assert orders.superseded(later, [failed, later]) is False          # only a failed order can be
+
+
+def test_all_live_orders_passed_ignores_a_failure_that_was_replanned():
+    failed = _at("failed", 0, 60)
+    landed, deployed = _at("passed", 63, 80), _at("passed", 64, 85)
+    assert orders.ready_to_verify([failed, landed, deployed]) is True
+    assert orders.ready_to_verify([failed, landed, _at("running", 64)]) is False   # work still open
+    assert orders.ready_to_verify([failed]) is False                     # nothing passed
+    assert orders.ready_to_verify([landed, _at("failed", 90, 95)]) is False   # a NEW failure
+    assert orders.ready_to_verify([_at("cancelled", 0, 1)]) is False
+    assert orders.ready_to_verify([landed]) is True
+
+
+def test_the_check_note_describes_the_replacement_not_the_failure_it_replaced():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 5, 0, 30, tzinfo=timezone.utc)
+    failed = _at("failed", 0, 60)
+    assert orders.order_note([failed], now) == "order 1 failed"
+    running = _at("running", 63)
+    assert orders.order_note([failed, running], now).startswith("order 2 of 2 running")
+    landed, deployed = _at("passed", 63, 80), _at("passed", 64, 85)
+    assert orders.order_note([failed, landed, deployed], now) == "all 2 orders passed; being checked"
+    fresh_failure = _at("failed", 90, 95, verdict="fail")
+    assert orders.order_note([failed, landed, fresh_failure], now) == (
+        "evaluator failed order 3 twice")

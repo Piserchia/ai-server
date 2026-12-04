@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — a request whose re-planned orders all passed is checked, despite the failure they replaced
+
+**Agent task**: Project Desk — a finding from the second real request on production (the Props stale-player guard).
+**Files changed**: `src/desk/orders.py` (`superseded`, `ready_to_verify`; `order_note` leaves a superseded failure out), `src/desk/tick.py` (`_ready_requests`, its own pass over open requests, replaces the check at the end of `_advance_orders`; summary key `verifying`), tests.
+**Why**: order 1 of that request failed (two timeouts); the manager re-planned it as two new orders; both passed at 18:40 EST — and the request stayed `working` with the note "order 1 failed", because "every order has passed" counted the failure the manager had already re-planned around. Nothing would have woken the manager to deliver until the two-hour stalled trigger. And once no order was open, the step that advances open orders never looked at the request again.
+**Side effects**: a request left `working` by the old rule is moved to `verifying` on the first tick after this deploys.
+**Gotchas discovered**: "all orders passed" is not a property of the list of orders; a manager's re-plan leaves the failed order in the list for good (a failed order is terminal and is not cancelled).
+
 ## 2026-12-04 — Suggestions: the reviewer's "take next" list; at most two workers at once
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A6 — the reviewer cleared `d01df74..cc7b1b6` ("LGTM") and listed what to fix next; one item was a fault the first fix had introduced.

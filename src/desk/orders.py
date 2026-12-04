@@ -491,13 +491,42 @@ def evidence_from_audit(events: Sequence[dict[str, Any]],
 # ── The words on the board ──────────────────────────────────────────────────
 
 
+def superseded(order: Any, orders: Sequence[Any]) -> bool:
+    """Pure. A FAILED order the manager has since re-planned around: another
+    order of the same request, not cancelled, was opened after this one
+    failed. Such a failure has been dealt with; it no longer says anything
+    about where the request stands."""
+    if order.status != "failed":
+        return False
+    ended = getattr(order, "finished_at", None) or getattr(order, "updated_at", None)
+    if ended is None:
+        return False
+    ended = rules._aware(ended)
+    for other in orders:
+        opened = getattr(other, "created_at", None)
+        if str(other.id) != str(order.id) and other.status != "cancelled" \
+                and opened is not None and rules._aware(opened) >= ended:
+            return True
+    return False
+
+
+def ready_to_verify(orders: Sequence[Any]) -> bool:
+    """Pure. Is this request's work done as far as its orders can say:
+    nothing open, something passed, and no failure that has not been
+    re-planned around? Then the manager checks the request as a whole."""
+    live = [o for o in orders if o.status != "cancelled" and not superseded(o, orders)]
+    return bool(live) and all(o.status == "passed" for o in live)
+
+
 def order_note(orders: Sequence[Any], now: datetime) -> str:
     """Where a request's orders stand, for its check note. Positions are
-    1-based in the order the orders were opened."""
+    1-based in the order the orders were opened. A failed order that was
+    re-planned around is left out: the note describes its replacement."""
     if not orders:
         return ""
     total = len(orders)
-    numbered = [(n, o) for n, o in enumerate(orders, 1) if o.status != "cancelled"]
+    numbered = [(n, o) for n, o in enumerate(orders, 1)
+                if o.status != "cancelled" and not superseded(o, orders)]
     if not numbered:
         return "all orders were cancelled"
     for n, order in numbered:

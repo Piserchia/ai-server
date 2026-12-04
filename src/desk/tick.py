@@ -362,6 +362,8 @@ async def tick_once(now: datetime, state: TickState) -> dict[str, Any]:
     advanced = await step("orders", lambda: _advance_orders(desks, now))
     if advanced is not None:
         summary["orders"] = advanced
+    if settings.desk_orders_enabled:
+        summary["verifying"] = await step("ready requests", _ready_requests) or 0
     summary["closed"] = await step("close delivered", lambda: _close_delivered(now)) or 0
     summary["cards_closed"] = await step("approval cards", _close_stale_approvals) or 0
 
@@ -804,15 +806,29 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                     # depends on a failed order fails with it now, so the
                     # manager is woken once for the lot, not once per link.
                     status_of[str(order.id)] = ended
-        # When every order of a request has passed, the manager checks it as a whole.
-        live = [o for o in await store.list_orders(item_id=item_id) if o.status != "cancelled"]
-        if live and all(o.status == "passed" for o in live):
-            # Read the card again: this same step may have parked it on the
-            # owner for spend, and the copy read at the top would not show it.
-            current = await store.get_item(item_id)
-            if current is not None and current.status == "working":
-                await store.update_item(item_id, {"status": "verifying"})
     return out
+
+
+async def _ready_requests() -> int:
+    """A `working` request whose orders that still count have all passed
+    becomes `verifying`: the manager checks it as a whole (the review wake
+    `orders_passed`). "Still count": not cancelled, and not a failure the
+    manager has already re-planned around (`orders.ready_to_verify`).
+
+    Its own pass over the open requests, not part of advancing open orders: a
+    request can get here with no order open any more, and that step would
+    never look at it again. The change is guarded on `working`, so a request
+    this same tick parked on the owner for spend is left alone."""
+    moved = 0
+    for item in await store.list_items(kinds=["request"], open_only=True, limit=500):
+        if item.status != "working":
+            continue
+        rows = await store.list_orders(item_id=item.id)
+        if rows and orders.ready_to_verify(rows):
+            if await store.update_item(item.id, {"status": "verifying"},
+                                       expect_status="working") is not None:
+                moved += 1
+    return moved
 
 
 def order_desk_gone(group: list[Any], desks: dict[str, Any]) -> bool:
@@ -894,7 +910,7 @@ async def _alert_needs_you(desks: dict[str, Any], now: datetime, state: TickStat
 
 
 _LOG_KEYS = ("hired", "seeded", "rewoken", "gave_up", "standups", "held", "alerts", "closed",
-             "cards_closed", "reviews", "review_held", "paused")
+             "cards_closed", "verifying", "reviews", "review_held", "paused")
 
 
 def busy(summary: dict[str, Any]) -> bool:

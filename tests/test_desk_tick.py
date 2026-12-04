@@ -1350,6 +1350,57 @@ async def test_a_manager_session_that_ran_out_of_turns_is_said_in_the_chat(world
     assert len(world.messages) == count
 
 
+async def test_a_request_whose_replanned_orders_all_passed_is_checked_despite_the_old_failure(
+        world):
+    # Second real request, 2026-12-04: order 1 failed (timeouts), the manager
+    # re-planned as two new orders, both passed — and the request stayed
+    # `working`, because "every order passed" counted the failure it had
+    # already re-planned around. Nothing would have woken the manager for two
+    # hours.
+    clock = await _clock(world)
+    request, first = await _ordered(world, title="Build it")
+    first.status = "failed"
+    first.finished_at = clock.now - timedelta(minutes=30)
+    first.evidence = {"failed_reason": "the worker was stopped from outside twice (timeout)"}
+    await clock.tick()                                   # the manager is woken for the failure …
+    looked = _review_jobs(world)[-1]
+    assert looked.payload["desk"]["triggers"][0]["why"] == "order_failed"
+    _finish_pm(looked, clock)                            # … looks, and re-plans:
+    replan = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Land the change", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate"))
+    replan.created_at = clock.now
+    _, evaluator = await _to_evaluating(world, clock, replan)
+    _verdict(replan, "pass")
+    _end(evaluator)
+    await clock.tick()
+    assert replan.status == "passed" and request.status == "verifying"
+    await clock.tick()
+    assert _review_jobs(world)[-1].payload["desk"]["triggers"][0]["why"] == "orders_passed"
+
+
+async def test_a_request_left_working_with_everything_passed_is_picked_up(world):
+    # The live case: no order is open any more, so the step that advances
+    # open orders never looks at this request again.
+    clock = await _clock(world)
+    request, first = await _ordered(world, title="Build it")
+    first.status = "failed"
+    first.finished_at = clock.now - timedelta(minutes=40)
+    done = await world.create_order("atlas", request.id, dict(
+        kind="pm-worker", lane="claude", title="Land the change", brief=ORDER_BRIEF,
+        acceptance=["x"], evaluator="pm-evaluate"))
+    done.created_at = clock.now - timedelta(minutes=30)
+    done.status, done.finished_at = "passed", clock.now - timedelta(minutes=5)
+    assert request.status == "working"
+    await clock.tick()
+    assert request.status == "verifying"
+    # … but a failure nobody has re-planned around is left for the manager
+    other, lonely = await _ordered(world, title="Another request")
+    lonely.status, lonely.finished_at = "failed", clock.now
+    await clock.tick()
+    assert other.status == "working"
+
+
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):
     # Review F4.
     clock = await _clock(world)
