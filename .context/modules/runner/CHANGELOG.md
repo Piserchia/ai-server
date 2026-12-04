@@ -49,6 +49,13 @@
 **Side effects**: during a future login lapse each job now ends `failed` with `terminal_reason=auth_expired`, so `schedule-monitor`'s FAILURE_STREAK and the failed-job DMs fire. Expect one DM per job during an outage. Rows recorded 2026-11-23 → 11-30 stay `completed` (history not rewritten); read `terminal_reason`/`cost_usd_list` for that window.
 **Review** (in-session `code-review`, round 1 CHANGES → fixed): (1) the early return skipped level 3's task step, so plan tasks would hang and enforcement-category jobs (which used to reach level 3) regressed; now `_fail_task_terminal`. (2) `duration_api_ms` added to the predicate. (4) comments no longer claim the self-diagnose chain stops entirely: the events engine still counts these failures and its breaker caps it. **Known residual (3, pre-existing, accepted)**: `api_retry_error` is the session's LAST category, so a recovered transient `authentication_failed` followed by an unrelated text-less error maps to `auth_expired`. That job is now terminal rather than escalated.
 
+## 2026-11-21 — `deploy-autopilot` is an autonomous trigger for the deploy-authority gate
+
+**Agent task**: project deploy autopilot (hosting CHANGELOG 2026-11-21).
+**Files changed**: `src/runner/delivery.py` — `_AUTONOMOUS_PREFIXES` gains `"deploy-autopilot"`; `tests/test_delivery.py::TestClassifyTrigger` pins it.
+**Why**: `scripts/healthcheck-all.sh` now dispatches project deploys with `created_by='deploy-autopilot'`. Unlisted, that read as a HUMAN trigger, so a `human-approval` or `manual-only` contract would have let an unattended deploy through; the script filters to `gated-auto` itself, and this makes the runner's gate agree.
+**Side effects**: none for `gated-auto` projects or for the server autopilot's `deploy-director` job (not a deploy skill, so the gate never runs on it).
+
 ## 2026-11-20 — INV-9: the QuotaExhausted requeue is a guarded running→queued flip, pushed after it wins
 
 **Agent task**: the "same INV-9 class, still open" item the claim-guard review recorded (GOTCHAS 2026-11-17).
