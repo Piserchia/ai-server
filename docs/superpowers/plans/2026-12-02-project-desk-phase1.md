@@ -587,3 +587,10 @@ Both boards were true on every claim checked. The 150-turn cap was not approache
 | `knowledge` (Sage) | 59 | $2.76 | 6 | 2 (0) | 2 | 1 |
 
 Total $28.15 against the spec's $40–80 estimate (S2). Three alert messages covered the eight urgent cards. The third deploy (`8acbfc1`, 22:44Z) completed without the false failure. Phase 1's "done when" (spec §6) is met except for one clause nobody has exercised yet: a question and a request typed by the owner to a manager.
+
+**Deploy-skill fix (2026-12-04, owner-approved protected path, trailer `ap-server-deploy-20261204`)**: `f26f44f` replaced the fixed 20-second runner restart with `scripts/restart-runner-after-deploy.sh` (wait until no `server-deploy` job is running) and corrected the stash path; `f63ba56` hardened the script (bounded database calls, a second look after the pause, a single-instance lock, start and exit-status log lines, a grouped launch line). Each had its own independent review: **LGTM** on both. The deploy that carries it still runs the old skill text. Deferred from the second review:
+
+32. A restart script that is SIGKILLed (or a power loss) while it holds the lock blocks the next restart for 15 minutes; only its log line shows it. Fix: write the pid into the lock and honour a fresh lock only while that pid is alive.
+33. The 4-minute cap counts polls, not seconds: against a database that accepts and never answers it is about 14 minutes. Fix: also stop at `SECONDS >= 240`.
+34. The stale-lock takeover is not atomic (several instances started together on a stale lock can each restart the runner).
+35. Two behaviours the script has but no test pins: an unreadable SECOND look counts as "still running"; a stale lock that cannot be re-made does not stop the restart. Three stale wordings: `skills/server-deploy/SKILL.md` Gotchas ("5 s more for its notice"), the `SYSTEM.md` row ("one line per run"), and the "took over a stale lock" log line when the takeover failed.
