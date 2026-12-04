@@ -744,4 +744,8 @@ measure what Duet actually calls and when, before anything else is designed.
 | Who fires a manager (phase 3)? | Only the owner, with a recommendation from the monthly review (§5.10 as written). No automatic firing. |
 | Is a queued chat (an answer in one to three minutes) acceptable? | Yes (§10 call 8 stands). No quick path, no live session. |
 | May GPT write an advisory critique (S5)? | Not now. GPT builds only; revisit once the GPT lane has completed real orders. `DESK_VENDOR_CRITIC` stays `0` and INV-21 is unchanged. |
+| (2026-12-04) May the two defects in the protected `skills/server-deploy/SKILL.md` be fixed? | Yes, both (trailer `ap-server-deploy-20261204`). |
+| (2026-12-04) Run the Pickem sync by hand? | Yes — done, standings current. |
+| (2026-12-04) What does "urgent" mean for alerts? | Keep it as the managers judged; no change to their instructions. |
+| (2026-12-04) What next? | Start phase 2 now. First end-to-end runs: the Props documentation fix, then the stale-player guard. Models: Opus 4.8 builds, Opus 5 checks. |
 

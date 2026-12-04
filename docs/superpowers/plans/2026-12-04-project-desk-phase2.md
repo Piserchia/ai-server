@@ -385,12 +385,12 @@ Same shape as Task 12. Acceptance: one GPT-lane order lands on a project reposit
 
 ---
 
-## Decisions this plan makes (the owner is asked about the starred ones)
+## Decisions this plan makes
 
-1. Worker `claude-opus-4-8`, evaluator `claude-opus-5` — the atlas loops' precedent (builders one tier below the grader). A PM may name another enabled Anthropic model per order.
+1. Worker `claude-opus-4-8`, evaluator `claude-opus-5` — **the owner's choice, 2026-12-04** ("Opus 4.8 builds, Opus 5 checks"). A PM may name another enabled Anthropic model per order.
 2. A worker killed by a runner restart or an API error is retried once per round by the orchestrator; any other worker failure fails the order to the PM.
 3. Deploy orders are in milestone 1, because without them "delivered" would mean "pushed", not "live".
 4. Order jobs skip learning extraction, like PM jobs; the lessons loop is phase 3.
 5. `DESK_ORDERS_ENABLED` defaults to on.
-6. ★ Which real request is the first end-to-end run.
-7. ★ Whether the first weeks run with a lower spend pause than $25.
+6. The first end-to-end runs — **the owner's choice, 2026-12-04** ("Docs fix, then the guard"): first, on the Props desk, correct the project's own notes that still say it is "not yet registered" (documentation only, no deploy); if that is clean, second, a guard so a player with no game log in recent weeks cannot appear on the card (code, tests and a deploy on a `gated-auto` project).
+7. The spend pause stays at the spec's $25 per request (`DESK_REQUEST_PAUSE_USD`); not asked, changeable in `.env`.
