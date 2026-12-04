@@ -27,6 +27,10 @@ async def desk(monkeypatch, fake_redis):
     monkeypatch.setattr(actions, "redis", fake_redis)
     monkeypatch.setattr(actions, "load_desks", lambda: DESKS)
     monkeypatch.setattr(settings, "desk_enabled", True)
+    # Pinned: the deploy gate runs with production's .env exported.
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
+    monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    monkeypatch.setattr(settings, "desk_orders_enabled", True)
     await fake.hire_manager("atlas", "Ledger", "dry")
     await fake.hire_manager("platform", "Alfred", "butler")
     fake.redis = fake_redis

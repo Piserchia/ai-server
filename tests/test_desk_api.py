@@ -40,6 +40,9 @@ def ledger(monkeypatch, fake_redis):
     monkeypatch.setattr(desk_api.quota, "is_provider_paused", lane_ok)
     monkeypatch.setattr(settings, "desk_enabled", True)
     monkeypatch.setattr(settings, "desk_weekly_budget_usd", 40.0)
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
+    monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    monkeypatch.setattr(settings, "desk_orders_enabled", True)
     monkeypatch.setattr(settings, "server_root", REPO)
     fake.redis = fake_redis
     return fake

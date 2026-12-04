@@ -35,6 +35,8 @@ async def ledger(monkeypatch):
     monkeypatch.setattr(tools.settings, "desk_orders_enabled", True)
     monkeypatch.setattr(tools.settings, "desk_orders_per_request", 6)
     monkeypatch.setattr(tools.settings, "desk_worker_jobs_per_day", 8)
+    monkeypatch.setattr(tools.settings, "desk_owner_wakes_per_day", 30)
+    monkeypatch.setattr(tools.settings, "desk_request_pause_usd", 25.0)
     monkeypatch.setattr(tools.settings, "router_providers_enabled", "anthropic")
     monkeypatch.setattr(tools.actions, "store", fake)
     monkeypatch.setattr(tools.actions, "load_desks", lambda: DESKS)

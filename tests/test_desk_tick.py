@@ -77,6 +77,7 @@ async def world(monkeypatch, fake_redis):
     monkeypatch.setattr(settings, "desk_orders_per_request", 6)
     monkeypatch.setattr(settings, "desk_worker_jobs_per_day", 8)
     monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 30)
     fake.audit = {}
     fake.cancelled_jobs = []
     monkeypatch.setattr(tick.audit_log, "read",
