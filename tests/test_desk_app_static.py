@@ -102,3 +102,20 @@ def test_stop_this_request_is_one_call():
     handler = source[start:source.index('"Request stopped"', start)]
     assert handler.count("itemAction(") == 1
     assert 'action: "cancel"' in handler and "dismiss" not in handler
+
+
+def test_approve_says_when_the_manager_is_not_awake():
+    # The toast is worked out from the server's answer, not assumed.
+    source = (APP / "views" / "cards.js").read_text()
+    start = source.index("function approvedWords(")
+    words = source[start:source.index("\n}\n", start)]
+    assert "woken" in words and "will see it when" in words and "is on it" in words
+    start = source.index("function suggestion(")
+    block = source[start:source.index("export function suggestionList", start)]
+    assert "approvedWords(card, out)" in block          # … and Approve uses them
+    ui = (APP / "ui.js").read_text()
+    assert 'typeof done === "function"' in ui           # act() can word the toast from the result
+
+
+def test_a_project_row_shows_how_many_suggestions_wait():
+    assert "desk.suggests" in (APP / "views" / "home.js").read_text()

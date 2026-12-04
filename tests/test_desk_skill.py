@@ -223,3 +223,16 @@ def test_the_manager_knows_when_to_suggest_and_how_to_resort(pm):
     assert '"Approved suggestion: …"' in respond and "`from_message`" in respond
     standup = body.split("## Mode: standup")[1].split("## Final message")[0]
     assert "suggest" in standup.lower()
+
+
+def test_the_skill_covers_what_the_suggestions_review_found(pm):
+    body = " ".join(pm.body.split())
+    suggesting = body.split("## Suggesting work")[1].split("## Re-sorting the board")[0]
+    resort = body.split("## Re-sorting the board")[1].split("## Mode: intake")[0]
+    for phrase in ("protected path", "approved_waiting"):
+        assert phrase in suggesting, phrase
+    for phrase in ("its own `source_ref`", "raise the suggestion first", "protected path",
+                   "put the owner action back"):
+        assert phrase in resort.lower() or phrase in resort, phrase
+    tools_section = body.split("## Your tools")[1].split("## Ordering work")[0]
+    assert "proposal" in tools_section

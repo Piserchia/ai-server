@@ -104,6 +104,8 @@ export function mount(root, params, ctx) {
         el("span", { class: "desk-line" }, deskLine(desk)),
         desk.needs_you ? el("span", { class: "tag tag-needs" },
           `${desk.needs_you} ${plural(desk.needs_you, "needs", "need")} you`) : null,
+        desk.suggests ? el("span", { class: "tag tag-suggest" },
+          `${desk.suggests} ${plural(desk.suggests, "suggestion", "suggestions")}`) : null,
         el("span", { class: "desk-who" }, who)),
       briefControl(desk));
   }

@@ -75,8 +75,9 @@ def default_status(kind: str) -> str:
 def proposal_line(item: Any) -> str:
     """The owner chat line that approving a suggestion stores: one line,
     whatever the title holds. Pure."""
-    return APPROVED_PREFIX + (clip(" ".join(str(getattr(item, "title", "") or "").split()), 200)
-                              or "")
+    title = "".join(ch for ch in str(getattr(item, "title", "") or "")
+                    if ch.isspace() or unicodedata.category(ch) not in ("Cf", "Cc", "Co", "Cs"))
+    return APPROVED_PREFIX + (clip(" ".join(title.split()), 200) or "")
 
 
 def is_open(status: str) -> bool:

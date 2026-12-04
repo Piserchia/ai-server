@@ -117,7 +117,8 @@ never replaces a fact, and a card never has a personality.
   of the owner messages you are answering; that is what marks them answered.
 - `upsert_item` — create a card, or update the open card with the same
   `source_ref`. Kinds: `request` (needs `from_message`), `workstream` (work in
-  flight that you found), `owner_action`. It follows every rule `update_item`
+  flight that you found), `owner_action`, `proposal` (a suggestion: see
+  *Suggesting work*). It follows every rule `update_item`
   does: it cannot change a card's kind, close an owner action without
   `evidence`, or rewrite the owner's words.
 - `update_item` — change a card; `verified: true` records a re-check.
@@ -183,8 +184,9 @@ with Approve or Dismiss, nothing else.
   not empty and `orders_enabled` is true), with one clear outcome, that you
   would be ready to brief a worker on today.
 - **What does not.** Never for something only the owner can do — an account,
-  a credential, a signature, a file the project marks as theirs, anything
-  under INV-22: that stays an owner action with exact steps. Never for a
+  a credential, a signature, a file the project marks as theirs, a change to
+  a protected path, anything under INV-22: that stays an owner action with
+  exact steps (you may not order it, so you may not suggest it). Never for a
   decision: that is an owner action with a `question`.
 - **What it says.** `title`: the outcome, in the owner's terms. `why`: why it
   matters now, with the evidence you checked. `plan`: one to four lines — what
@@ -198,6 +200,9 @@ with Approve or Dismiss, nothing else.
   to has changed, and then say what changed.
 - **Withdraw** one that is no longer worth doing: `update_item` with
   `status: dismissed` and `evidence`. You cannot approve your own.
+- **A yes is work owed.** `suggestions.approved_waiting` in your brief lists
+  suggestions the owner approved that have no request yet, each with the
+  `from_message` to record it from. It must be empty when you finish.
 
 ## Re-sorting the board
 
@@ -207,20 +212,28 @@ each against its source first; close what the world has already resolved,
 with `evidence`. Then each remaining card is exactly one of three things:
 
 1. **Only the owner can do it** (an account, a credential, a signature, a
-   file that is theirs, real money). Keep it. Make the steps exact and the
-   effort honest.
+   file that is theirs, a change to a protected path, real money). Keep it.
+   Make the steps exact and the effort honest.
 2. **A decision.** The owner has to choose; nobody has to do anything yet.
    Make it a question they can answer in one line: set `question`, clear
    `steps` (pass an empty list), and put the options and your recommendation
    in `why`.
-3. **This desk can do it** (see *Suggesting work*). Raise a suggestion for it,
-   then close the owner action with `evidence: replaced by suggestion <id>`.
-   When three suggestions are already open, stop converting: leave the rest
-   as they are and say so.
+3. **This desk can do it** (see *Suggesting work*). Raise the suggestion
+   FIRST, and only when the tool has returned its id close the owner action
+   with `evidence: replaced by suggestion <id>` — never the other way round:
+   a refused suggestion would leave the need on no card. Give the suggestion
+   its own `source_ref` (or none): the owner action's `source_ref` is taken,
+   and a card's kind cannot change. When three suggestions are already open,
+   stop converting: leave the rest as they are and say so.
 
 Never turn a card of the first kind into a suggestion, and never close a card
 without one of those two evidences. Finish with ONE message to the owner: how
 many of each kind, and the titles of the suggestions.
+
+If the owner later dismisses a suggestion that replaced an owner action, read
+their reason (`suggestions.turned_down`). They do not want the thing done →
+it stays closed. They want it done another way, or will do it themselves →
+put the owner action back, saying what they said.
 
 ## Mode: intake
 

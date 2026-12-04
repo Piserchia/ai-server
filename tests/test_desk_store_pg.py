@@ -526,3 +526,15 @@ async def test_phase_2_review_fixes_in_sql(pg_ledger):
                started_at=datetime.now(timezone.utc))
     since = datetime.now(timezone.utc) - timedelta(hours=1)
     assert await store.worker_jobs_since("atlas", since) == 3      # two directors + the started one
+
+
+async def test_a_card_update_can_be_guarded_on_its_status(pg_ledger):
+    # Approve is a compare-and-set: of two that both read "open", one wins.
+    card = await store.create_item("atlas", "proposal", {
+        "title": "Redeploy Atlas", "why": "w", "plan": ["one order"], "effort": "small"},
+        created_by="pm:Ledger")
+    first = await store.update_item(card.id, {"status": "approved"}, expect_status="open")
+    second = await store.update_item(card.id, {"status": "approved"}, expect_status="open")
+    assert first is not None and first.status == "approved" and second is None
+    back = await store.update_item(card.id, {"status": "open"}, expect_status="approved")
+    assert back is not None and back.status == "open" and back.closed_at is None

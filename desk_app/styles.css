@@ -678,3 +678,4 @@ button.card:hover { border-color: var(--slate); }
 .suggest-plan li { margin: 2px 0; }
 .suggest .row-actions { margin-top: 10px; }
 .resort { margin: 10px 0 0; }
+.tag-suggest { border-color: var(--blue); color: var(--blue); }

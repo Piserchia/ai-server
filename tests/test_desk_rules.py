@@ -609,3 +609,11 @@ def test_the_approval_line_is_one_line():
 def test_three_suggestions_is_the_most_a_desk_keeps_open():
     assert rules.MAX_OPEN_PROPOSALS == 3
     assert rules.is_open("open") and not rules.is_open("approved") and not rules.is_open("dismissed")
+
+
+def test_the_approval_line_drops_characters_nobody_can_see():
+    # Zero-width and direction-override characters can make a line read as
+    # something else; the alert path already drops them.
+    from types import SimpleNamespace as NS
+    title = "Redeploy\u200b Atlas\u202e now\u2066"
+    assert rules.proposal_line(NS(title=title)) == "Approved suggestion: Redeploy Atlas now"

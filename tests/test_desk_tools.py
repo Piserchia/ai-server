@@ -1304,6 +1304,8 @@ async def test_the_brief_says_what_the_owner_turned_down_and_why(ledger):
     card = await ledger.create_item("atlas", "proposal", {
         k: v for k, v in SUGGESTION.items() if k != "kind"}, created_by="pm:Ledger")
     card.status, card.answer = "dismissed", "Not until the season ends."
+    await ledger.log_event("atlas", "owner", "proposal_dismissed", item_id=card.id,
+                           data={"title": card.title, "note": "Not until the season ends."})
     brief = await tools.desk_brief(ctx, {})
     assert brief["suggestions"]["open"] == []
     assert [(d["title"], d["owner_said"]) for d in brief["suggestions"]["turned_down"]] == [
@@ -1332,3 +1334,57 @@ async def test_a_resort_can_turn_a_chore_into_a_one_line_question_or_a_suggestio
                                   "evidence": f"replaced by suggestion {suggestion['id']}"})
     closed = next(i for i in ledger.items if str(i.id) == other["id"])
     assert closed.status == "done"
+
+
+# ── suggestion cards: the reviewer's "same pass" findings ───────────────────
+
+
+async def test_one_approval_makes_one_request_even_after_that_request_is_closed(ledger):
+    ctx = _ctx(ledger)
+    card, line = await _approved(ledger)
+    out = await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
+                                        "title": "Redeploy Atlas"})
+    request = next(i for i in ledger.items if str(i.id) == out["id"])
+    request.status = "cancelled"                    # the owner cancelled it
+    before = len(ledger.items)
+    with pytest.raises(ToolRefused, match="already became a request"):
+        await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
+                                      "title": "Redeploy Atlas again"})
+    assert len(ledger.items) == before
+
+
+async def test_a_parent_the_manager_names_cannot_replace_the_suggestion_link(ledger):
+    ctx = _ctx(ledger)
+    card, line = await _approved(ledger)
+    other = await _request(ledger)
+    out = await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
+                                        "title": "Redeploy Atlas", "parent_id": str(other.id)})
+    request = next(i for i in ledger.items if str(i.id) == out["id"])
+    assert request.parent_id == card.id
+
+
+async def test_turned_down_is_what_the_owner_dismissed_not_what_the_manager_withdrew(ledger):
+    ctx = _ctx(ledger)
+    fields = {k: v for k, v in SUGGESTION.items() if k != "kind"}
+    owner_no = await ledger.create_item("atlas", "proposal", {**fields, "title": "Owner said no"},
+                                        created_by="pm:Ledger")
+    owner_no.status, owner_no.answer = "dismissed", "Not this month."
+    await ledger.log_event("atlas", "owner", "proposal_dismissed", item_id=owner_no.id,
+                           data={"title": "Owner said no", "note": "Not this month."})
+    withdrawn = await tools.upsert_item(ctx, {**SUGGESTION, "title": "Withdrawn by me"})
+    await tools.update_item(ctx, {"id": withdrawn["id"], "status": "dismissed",
+                                  "evidence": "blocked until the token arrives"})
+    brief = await tools.desk_brief(ctx, {})
+    assert [(d["title"], d["owner_said"]) for d in brief["suggestions"]["turned_down"]] == [
+        ("Owner said no", "Not this month.")]
+
+
+async def test_the_brief_shows_a_yes_that_has_not_become_a_request_yet(ledger):
+    ctx = _ctx(ledger)
+    card, line = await _approved(ledger)
+    brief = await tools.desk_brief(ctx, {})
+    assert brief["suggestions"]["approved_waiting"] == [
+        {"id": str(card.id), "title": card.title, "from_message": str(line.id)}]
+    await tools.upsert_item(ctx, {"kind": "request", "from_message": str(line.id),
+                                  "title": "Redeploy Atlas"})
+    assert (await tools.desk_brief(ctx, {}))["suggestions"]["approved_waiting"] == []

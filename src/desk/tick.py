@@ -131,6 +131,16 @@ async def _note_finished_pm_jobs(managers: dict[str, Any], now: datetime) -> int
                     error = rules.clip(job.error_message, 200) or "no error was recorded"
                     announce = (f"{manager.name}'s {_FAILED_WORDS[mode]} did not finish: "
                                 f"{error}. The session is in the activity feed below.")
+                elif mode == "respond" and any(
+                        isinstance(t, dict) and t.get("why") == rules.RESORT_TRIGGER
+                        for t in ((job.payload or {}).get("desk") or {}).get("triggers") or []):
+                    # A re-sort has no unanswered message for the re-wake to
+                    # find: without this line the owner would never learn that
+                    # "X is sorting the cards" ended in nothing.
+                    error = rules.clip(job.error_message, 200) or "no error was recorded"
+                    announce = (f"{manager.name} did not finish sorting the cards: {error}. "
+                                f"Cards it had already changed stay changed; press the "
+                                f"button again to go on.")
             for key, value in fields.items():
                 setattr(manager, key, value)
             await store.update_manager(manager.id, **fields)

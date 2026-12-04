@@ -188,10 +188,10 @@ class FakeStore:
             return await self.create_item(desk_id, kind, fields, created_by=created_by), True
         return await self.update_item(existing.id, fields, touch_as_of=True), False
 
-    async def update_item(self, item_id, fields, *, touch_as_of=False):
+    async def update_item(self, item_id, fields, *, touch_as_of=False, expect_status=None):
         self._check()
         item = self._stored_item(item_id)
-        if item is None:
+        if item is None or (expect_status is not None and item.status != expect_status):
             return None
         now = _now()
         for k, v in fields.items():

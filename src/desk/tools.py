@@ -22,7 +22,7 @@ import re
 import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 from src import audit_log
 from src.config import settings
@@ -210,6 +210,42 @@ def render(result: dict[str, Any], limit: int = RENDER_LIMIT) -> str:
 # ── Reads ───────────────────────────────────────────────────────────────────
 
 
+async def _suggestions_brief(ctx: ToolContext, items: Sequence[Any],
+                             now: datetime) -> dict[str, Any]:
+    """What a manager needs to know about its suggestions: the open ones and
+    the cap; a yes that has not become a request yet (it must, this session);
+    and what the OWNER said no to lately, with their reason — not what the
+    manager withdrew itself, which it may raise again when things change."""
+    closed = [i for i in await store.list_items(desk_id=ctx.desk_id, kinds=["proposal"],
+                                                open_only=False, limit=60)
+              if i.status == "approved"]
+    waiting: list[dict[str, Any]] = []
+    if closed:
+        requests = await store.list_items(desk_id=ctx.desk_id, kinds=["request"],
+                                          open_only=False, limit=500)
+        answered = {r.parent_id for r in requests if r.parent_id is not None}
+        lines = {m.item_id: m for m in await store.list_messages(ctx.desk_id, limit=200)
+                 if m.author == "owner" and m.item_id is not None}
+        for card in closed:
+            line = lines.get(card.id)
+            if card.id not in answered and line is not None \
+                    and line.body == rules.proposal_line(card):
+                waiting.append({"id": str(card.id), "title": card.title,
+                                "from_message": str(line.id)})
+    refused = await store.list_events(ctx.desk_id, "proposal_dismissed",
+                                      now - timedelta(days=30), limit=10)
+    return {
+        "cap": rules.MAX_OPEN_PROPOSALS,
+        "open": [{"id": str(i.id), "title": i.title,
+                  "age": rules.humanize_age(i.created_at, now)}
+                 for i in items if i.kind == "proposal"],
+        "approved_waiting": waiting,
+        "turned_down": [{"title": (e.data or {}).get("title"),
+                         "owner_said": (e.data or {}).get("note"),
+                         "age": rules.humanize_age(e.created_at, now)} for e in refused],
+    }
+
+
 async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     desk = _desk(ctx)
@@ -248,19 +284,7 @@ async def desk_brief(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
                                "delivered_at": _iso(d.delivered_at),
                                "dedupe_key": d.dedupe_key} for d in deliveries],
         "lessons": [],
-        "suggestions": {
-            "cap": rules.MAX_OPEN_PROPOSALS,
-            "open": [{"id": str(i.id), "title": i.title,
-                      "age": rules.humanize_age(i.created_at, now)}
-                     for i in items if i.kind == "proposal"],
-            # What the owner said no to lately, so it is not suggested again.
-            "turned_down": [{"title": i.title, "owner_said": i.answer,
-                             "age": rules.humanize_age(i.updated_at, now)}
-                            for i in await store.list_items(
-                                desk_id=ctx.desk_id, kinds=["proposal"], open_only=False,
-                                limit=40)
-                            if i.status == "dismissed"
-                            and rules._aware(i.updated_at) >= now - timedelta(days=30)][:10]},
+        "suggestions": await _suggestions_brief(ctx, items, now),
         "orders_enabled": bool(settings.desk_orders_enabled),
         "order_kinds": list(desk.order_kinds),
         "orders": [{"id": str(o.id), "request": str(o.item_id), "title": o.title,
@@ -381,6 +405,7 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
         raise ToolRefused(f"kind `{kind}` is not one of {', '.join(PM_ITEM_KINDS)}")
     fields = _clean_fields(args)
     fields["source"] = "pm"
+    suggestion_parent = None
 
     if kind == "proposal":
         # A suggestion offers work THIS desk would do itself, for the owner's
@@ -420,11 +445,22 @@ async def upsert_item(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
                 raise ToolRefused(
                     "that message is a note about a card (the owner clicked Done, Answer "
                     "or Nudge on it), not a new request; update that card instead")
-            fields["parent_id"] = about.id
+            # One approval, one request — also after that request was closed
+            # or cancelled: the owner's yes was for the work once.
+            for earlier in await store.list_items(desk_id=ctx.desk_id, kinds=["request"],
+                                                  open_only=False, limit=500):
+                if earlier.parent_id == about.id and not rules.is_open(earlier.status):
+                    raise ToolRefused(
+                        f"that approval already became a request (“{earlier.title}”, now "
+                        f"{earlier.status}) and cannot be used twice; if the work should "
+                        f"start again, say so to the owner or raise a new suggestion")
+            suggestion_parent = about.id
         fields.update(body=message.body, source="owner", source_ref=f"message:{message.id}")
 
     if args.get("parent_id"):
         fields["parent_id"] = (await _own_item(ctx, args["parent_id"])).id
+    if suggestion_parent is not None:
+        fields["parent_id"] = suggestion_parent     # the suggestion it answers, always
 
     evidence = rules.clip(str(args.get("evidence") or ""), 1000)
     existing = None

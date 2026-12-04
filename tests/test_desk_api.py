@@ -181,6 +181,7 @@ async def test_post_409_when_disabled(client, ledger, monkeypatch):
     monkeypatch.setattr(settings, "desk_enabled", False)
     for path, body in (("/api/desk/projects/atlas/messages", {"body": "x"}),
                        ("/api/desk/projects/atlas/manager/intake", {}),          # JSON {}
+                       ("/api/desk/projects/atlas/manager/resort", {}),
                        (f"/api/desk/items/{card.id}/actions", {"action": "done"})):
         resp = client.post(path, json=body)
         assert resp.status_code == 409, path
@@ -219,6 +220,7 @@ async def test_a_post_that_is_not_json_is_refused(client, ledger):
     # therefore requires JSON — including the one that takes no fields.
     card, request = await _seed(ledger)
     for path in ("/api/desk/projects/atlas/manager/intake",
+                 "/api/desk/projects/atlas/manager/resort",
                  "/api/desk/projects/atlas/messages",
                  f"/api/desk/items/{card.id}/actions"):
         bare = client.post(path)
@@ -425,3 +427,22 @@ async def test_resort_route(client, ledger):
     busy = client.post("/api/desk/projects/atlas/manager/resort", json={})
     assert busy.status_code == 400 and "already working" in busy.json()["detail"]
     assert client.post("/api/desk/projects/nope/manager/resort", json={}).status_code == 404
+
+
+async def test_approving_a_suggestion_says_whether_the_manager_is_on_it(client, ledger):
+    # The reviewer's M2: a paused manager was reported as "on it".
+    await _seed(ledger)
+    fields = {"why": "w", "plan": ["one order"], "effort": "small"}
+    first = await ledger.create_item("atlas", "proposal", {**fields, "title": "First"},
+                                     created_by="pm:Ledger")
+    awake = client.post(f"/api/desk/items/{first.id}/actions", json={"action": "approve"}).json()
+    assert awake["manager"] == {"manager": "Ledger", "woken": True, "why_not": None}
+    for job in ledger.jobs:
+        job.status = "completed"
+    manager = await ledger.current_manager("atlas")
+    manager.status = "paused"
+    second = await ledger.create_item("atlas", "proposal", {**fields, "title": "Second"},
+                                      created_by="pm:Ledger")
+    asleep = client.post(f"/api/desk/items/{second.id}/actions", json={"action": "approve"})
+    assert asleep.status_code == 200 and second.status == "approved"
+    assert asleep.json()["manager"] == {"manager": "Ledger", "woken": False, "why_not": "paused"}

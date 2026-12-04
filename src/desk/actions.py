@@ -430,11 +430,47 @@ async def approve_proposal(item: Any) -> DeskItem:
     for a typed request: an approval gives it no power it did not have. If the
     manager cannot be woken (paused, the day's wake limit) the line is still
     stored and read at its next wake."""
-    updated = await store.update_item(item.id, {"status": "approved"})
-    await store.log_event(item.desk_id, "owner", "proposal_approved", item_id=item.id,
-                          data={"title": item.title})
-    await _owner_says(item.desk_id, rules.proposal_line(item), item_id=item.id)
-    return updated or item
+    _desk(item.desk_id)              # a desk that is gone: say so before anything changes
+    # ONE guarded step mints the yes: of two presses that both read the card
+    # open (Home and the project page both show it), exactly one gets here.
+    approved = await store.update_item(item.id, {"status": "approved"}, expect_status="open")
+    if approved is None:
+        current = await store.get_item(item.id)
+        raise ActionRefused(
+            f"This card is already {current.status if current is not None else 'gone'}.")
+    try:
+        # The line is built from the card AS APPROVED: a reword that landed
+        # between the page's read and this write is what was approved, and the
+        # manager can only turn a line that matches the card into a request.
+        await _owner_says(approved.desk_id, rules.proposal_line(approved), item_id=approved.id)
+    except Exception:
+        # Nothing half-done: an approved card with no line could never reach
+        # the manager, and could not be approved again.
+        await store.update_item(item.id, {"status": "open"}, expect_status="approved")
+        raise
+    await store.log_event(approved.desk_id, "owner", "proposal_approved", item_id=approved.id,
+                          data={"title": approved.title})
+    return approved
+
+
+async def manager_awake(desk_id: str) -> dict[str, Any]:
+    """After something the owner did that should wake the manager: is it on
+    it? `why_not` is `paused`, `limit` (the day's owner wakes are used up),
+    `none` (no manager) or `queue` (the queue could not be reached) — in each
+    case what the owner said is stored and read at the manager's next wake."""
+    manager = await store.current_manager(desk_id)
+    name = manager.name if manager is not None else None
+    if await store.pm_jobs_in_flight(desk_id):
+        return {"manager": name, "woken": True, "why_not": None}
+    if manager is None:
+        why = "none"
+    elif manager.status != "active":
+        why = "paused"
+    elif await owner_wakes_today(desk_id) >= int(settings.desk_owner_wakes_per_day):
+        why = "limit"
+    else:
+        why = "queue"
+    return {"manager": name, "woken": False, "why_not": why}
 
 
 async def close_approval_cards(desk_id: str, request_id: Any) -> int:
@@ -510,6 +546,10 @@ async def request_resort(desk_id: str) -> Job | None:
         raise ActionRefused(f"{manager.name} is paused.")
     if await store.pm_jobs_in_flight(desk_id):
         raise ActionRefused(f"{manager.name} is already working — wait for that to finish.")
+    cap = int(settings.desk_owner_wakes_per_day)
+    if await owner_wakes_today(desk_id) >= cap:
+        raise ActionRefused(f"{manager.name} has been woken {cap} times today, which is the "
+                            f"daily limit. Try again tomorrow.")
     job = await enqueue_pm(desk_id, "respond", source="owner", note=rules.RESORT_NOTE,
                            triggers=[{"why": rules.RESORT_TRIGGER}])
     if job is not None:
@@ -621,8 +661,9 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
 
     is_open = rules.is_open(item.status)
     if action == "approve":
-        # Only two cards carry an approval, and each is the owner's alone:
-        # "go on spending" and "deploy this". Neither has a tool an agent holds.
+        # Three cards carry an approval, and each is the owner's alone: a
+        # manager's suggestion, "go on spending" and "deploy this". None has
+        # a tool an agent holds.
         if not is_open:
             raise ActionRefused(f"This card is already {item.status}.")
         if item.kind == "proposal":

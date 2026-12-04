@@ -271,8 +271,11 @@ async def upsert_item_by_source(desk_id: str, kind: str, fields: dict, *,
 
 
 @_ledger
-async def update_item(item_id: Any, fields: dict, *,
-                      touch_as_of: bool = False) -> DeskItem | None:
+async def update_item(item_id: Any, fields: dict, *, touch_as_of: bool = False,
+                      expect_status: str | None = None) -> DeskItem | None:
+    """Update one card. With `expect_status` the change is made only while the
+    card still has that status (compare-and-set); None comes back when it does
+    not, exactly as for a card that does not exist."""
     values = _item_values(fields)
     now = utcnow()
     values["updated_at"] = now
@@ -281,8 +284,10 @@ async def update_item(item_id: Any, fields: dict, *,
     if "status" in values:
         values["closed_at"] = None if rules.is_open(values["status"]) else now
     async with async_session() as s:
-        result = await s.execute(
-            update(DeskItem).where(DeskItem.id == _uuid(item_id)).values(**values))
+        stmt = update(DeskItem).where(DeskItem.id == _uuid(item_id))
+        if expect_status is not None:
+            stmt = stmt.where(DeskItem.status == expect_status)
+        result = await s.execute(stmt.values(**values))
         await s.commit()
         if getattr(result, "rowcount", 0) == 0:
             return None

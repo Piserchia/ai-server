@@ -10,7 +10,7 @@ import pytest
 
 from src.config import settings
 from src.db import QUEUE_JOBS
-from src.desk import actions
+from src.desk import actions, rules
 from src.desk.actions import ActionRefused, NotFound
 from src.desk.config import load_desks
 from tests.desk_fakes import FakeStore
@@ -753,3 +753,101 @@ async def test_a_resort_is_refused_while_the_manager_is_busy_or_paused(desk):
         await actions.request_resort("platform")
     with pytest.raises(actions.NotFound):
         await actions.request_resort("no-such-desk")
+
+
+# ── suggestion cards: the reviewer's must-fixes (approve is ONE guarded step) ─
+
+
+def _stale(desk, monkeypatch, card, reads=1):
+    """Make the next `reads` reads of `card` return it as it is NOW, whatever
+    happens to it afterwards: a press whose read lands before another write."""
+    from copy import copy
+    before = copy(card)
+    real = desk.get_item
+    left = [reads]
+
+    async def get_item(item_id):
+        found = await real(item_id)
+        if found is card and left[0] > 0:
+            left[0] -= 1
+            return copy(before)
+        return found
+
+    monkeypatch.setattr(desk, "get_item", get_item)
+    return before
+
+
+async def test_two_approves_that_both_read_the_card_open_make_one_request_line(desk, monkeypatch):
+    card = await _suggestion(desk)
+    _stale(desk, monkeypatch, card, reads=2)        # both presses read "open"
+    await actions.item_action(str(card.id), "approve")
+    with pytest.raises(ActionRefused, match="already approved"):
+        await actions.item_action(str(card.id), "approve")
+    assert len([m for m in desk.messages if m.author == "owner"]) == 1
+    assert len([e for e in desk.events if e.event == "proposal_approved"]) == 1
+    assert len([j for j in desk.jobs if j.kind == "pm"]) == 1
+
+
+async def test_a_withdrawal_that_lands_first_is_not_overwritten_by_approve(desk, monkeypatch):
+    card = await _suggestion(desk)
+    _stale(desk, monkeypatch, card)
+    card.status = "dismissed"                       # the manager withdrew it in between
+    with pytest.raises(ActionRefused, match="already dismissed"):
+        await actions.item_action(str(card.id), "approve")
+    assert card.status == "dismissed" and desk.messages == [] and desk.jobs == []
+
+
+async def test_the_approval_line_is_the_card_as_it_was_approved(desk, monkeypatch):
+    # A reword between the read and the write: the line must match the card,
+    # or the manager can never turn this approval into a request.
+    card = await _suggestion(desk)
+    _stale(desk, monkeypatch, card)
+    card.title = "Redeploy Atlas, then check the momentum page"
+    await actions.item_action(str(card.id), "approve")
+    line = [m for m in desk.messages if m.author == "owner"][0]
+    assert line.body == rules.proposal_line(card) == (
+        "Approved suggestion: Redeploy Atlas, then check the momentum page")
+
+
+async def test_an_approve_that_cannot_say_its_yes_puts_the_card_back(desk, monkeypatch):
+    card = await _suggestion(desk)
+
+    async def broken(*a, **k):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(desk, "add_message", broken)
+    with pytest.raises(RuntimeError):
+        await actions.item_action(str(card.id), "approve")
+    assert card.status == "open"                    # approvable again, nothing half-done
+    assert [e for e in desk.events if e.event == "proposal_approved"] == []
+
+
+async def test_approve_on_a_desk_that_no_longer_exists_changes_nothing(desk):
+    card = await desk.create_item("ghost", "proposal", dict(SUGGESTION), created_by="pm:Gone")
+    with pytest.raises(NotFound):
+        await actions.item_action(str(card.id), "approve")
+    assert card.status == "open" and desk.messages == []
+
+
+async def test_approve_reports_whether_the_manager_was_woken(desk):
+    card = await _suggestion(desk)
+    await actions.item_action(str(card.id), "approve")
+    assert await actions.manager_awake("atlas") == {"manager": "Ledger", "woken": True,
+                                                   "why_not": None}
+    for job in desk.jobs:
+        job.status = "completed"
+    manager = await desk.current_manager("atlas")
+    manager.status = "paused"
+    assert await actions.manager_awake("atlas") == {"manager": "Ledger", "woken": False,
+                                                   "why_not": "paused"}
+    manager.status = "active"
+    desk_cap = settings.desk_owner_wakes_per_day
+    for _ in range(desk_cap):
+        await desk.log_event("atlas", "owner", "pm_wake_owner", data={"mode": "respond"})
+    assert (await actions.manager_awake("atlas"))["why_not"] == "limit"
+
+
+async def test_a_resort_at_the_days_wake_limit_says_why(desk, monkeypatch):
+    monkeypatch.setattr(settings, "desk_owner_wakes_per_day", 0)
+    with pytest.raises(ActionRefused, match="daily limit"):
+        await actions.request_resort("atlas")

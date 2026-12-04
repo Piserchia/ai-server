@@ -1601,6 +1601,27 @@ async def test_manager_timestamps_follow_completed_jobs(world):
     assert intake.id in {e.job_id for e in world.events if e.event == "pm_job_seen"}
 
 
+async def test_a_resort_that_died_is_said_in_the_chat(world):
+    # Suggestions review: a re-sort has no unanswered message for the re-wake
+    # to find, so its failure was silent.
+    state = TickState()
+    now = _now()
+    await tick.tick_once(now, state)
+    world.add_job(status="failed", completed_at=now, error_message="error_max_turns: 150",
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond",
+                                    "triggers": [{"why": "resort"}]}})
+    await tick.tick_once(now, state)
+    line = world.messages[-1]
+    assert line.author == "system" and line.desk_id == "atlas"
+    assert line.body.startswith("Ledger did not finish sorting the cards: error_max_turns: 150.")
+    count = len(world.messages)
+    # an ordinary failed reply stays with the re-wake: no extra line
+    world.add_job(status="failed", completed_at=now, error_message="boom",
+                  payload={"desk": {"role": "pm", "desk_id": "atlas", "mode": "respond"}})
+    await tick.tick_once(now + timedelta(seconds=60), state)
+    assert len(world.messages) == count
+
+
 async def test_a_failed_intake_or_standup_is_said_in_the_chat(world):
     # Review finding I2: desk jobs send no Telegram card, so a briefing that
     # died must be visible where the owner started it.

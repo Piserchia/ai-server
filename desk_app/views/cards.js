@@ -18,11 +18,26 @@ function labelled(label, text) {
 }
 
 async function itemAction(ctx, id, body) {
-  await post(`/api/desk/items/${id}/actions`, body);
+  const out = await post(`/api/desk/items/${id}/actions`, body);
   // The card is about to change or leave. Let go of any box inside it first:
   // a section is not redrawn while the person is typing in it.
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   ctx.refreshNow();
+  return out;
+}
+
+// What to say after Approve on a suggestion. The yes is always stored; whether
+// the manager is working on it right now is the server's answer, not a guess.
+function approvedWords(card, out) {
+  const state = (out && out.manager) || {};
+  const name = state.manager || card.manager || "The manager";
+  if (state.woken !== false) return `Approved. ${name} is on it.`;
+  const why = {
+    paused: `${name} is paused`,
+    limit: `${name} has reached today's wake limit`,
+    none: "This desk has no manager right now",
+  }[state.why_not] || `${name} could not be woken just now`;
+  return `Approved. ${why}, and will see it when it next wakes.`;
 }
 
 // ── Needs you ──────────────────────────────────────────────────────────────
@@ -178,7 +193,7 @@ function suggestion(card, state, ctx, showDesk) {
       "Approve");
     approve.addEventListener("click", () => act(approve,
       () => itemAction(ctx, card.id, { action: "approve" }),
-      card.manager ? `Approved. ${card.manager} is on it.` : "Approved."));
+      (out) => approvedWords(card, out)));
     const dismiss = el("button", { class: "btn btn-quiet btn-small", type: "button",
       onClick: () => { state.expanded.add(key); ctx.redraw(); } }, "Dismiss");
     foot = el("div", { class: "row-actions" }, approve, dismiss);

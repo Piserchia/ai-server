@@ -109,8 +109,11 @@ export async function act(button, work, done) {
   if (button.disabled) return;
   button.disabled = true;
   try {
-    await work();
-    if (done) toast(done);
+    // `done` is the words to show, or a function that makes them from what
+    // `work` returned (so a toast can tell the truth about what happened).
+    const out = await work();
+    const said = typeof done === "function" ? done(out) : done;
+    if (said) toast(said);
   } catch (err) {
     toast(err.message, "bad");
   } finally {

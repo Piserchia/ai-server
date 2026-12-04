@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions: the review's fixes (approve is one guarded step, and says the truth)
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A6 — a fresh reviewer read `d01df74..0e04317`: "NOT YET", two must-fixes in the owner's Approve path.
+**Files changed**: `src/desk/store.py` (`update_item(expect_status=)`: compare-and-set), `src/desk/actions.py` (`approve_proposal`: desk checked first, guarded `open → approved`, the line built from the card as approved, the status put back if the line cannot be stored; `manager_awake`; a re-sort at the day's wake limit says why), `src/gateway/desk_api.py` (approving a suggestion returns `manager: {manager, woken, why_not}`), `desk_app/ui.js` (`act` can word its toast from the result), `desk_app/views/cards.js` (`approvedWords`), `desk_app/views/home.js` (a project row shows its suggestion count), `src/desk/tools.py` (one approval makes one request even after that request is closed; the suggestion link cannot be overridden by `parent_id`; `_suggestions_brief`: `approved_waiting`, and `turned_down` from the owner's `proposal_dismissed` events only), `src/desk/rules.py` (`proposal_line` drops invisible characters), `src/desk/tick.py` (a re-sort that died is said in the chat), `skills/pm/SKILL.md`, tests.
+**Why**: (M1) two Approve presses whose reads both landed before either write produced two owner lines and two requests from one suggestion, and a withdrawal or reword in that gap was overwritten or made the approval unusable; the in-memory test store hid it because it mutates rows in place. (M2) with a paused manager, Approve answered "Approved. Ledger is on it." while nothing was enqueued.
+**Side effects**: `store.update_item` has a new optional keyword; every existing caller is unchanged.
+**Gotchas discovered**: a card whose status change mints authority needs the same compare-and-set orders already had (`update_order(expect_status=)`); "read, check, write" is only safe behind one. The test double returns the stored object, so a stale-read test must hand out copies (`_stale` in `tests/test_desk_actions.py`, `_detach` in `tests/test_desk_tick.py`).
+
 ## 2026-12-04 — Suggestions, task A5: managers suggest work and re-sort their boards
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A5.
