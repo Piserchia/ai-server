@@ -47,6 +47,10 @@ WHY_NOT_RECORDED = "not recorded"
 MAX_TITLE = 200
 MAX_BODY = 8000
 MAX_LIST = 20
+# Suggestion cards (kind `proposal`): what a manager offers to do, for the
+# owner's Approve or Dismiss. Few, so each is read.
+MAX_OPEN_PROPOSALS = 3
+APPROVED_PREFIX = "Approved suggestion: "     # the owner chat line an approval stores
 MAX_LIST_ITEM = 500
 
 SHA_PREFIX = re.compile(r"[0-9a-f]{7,40}")    # what may name one commit
@@ -62,6 +66,13 @@ _ARTICLE = {"request": "a request", "workstream": "a workstream",
 def default_status(kind: str) -> str:
     """The status a new card of this kind starts in."""
     return "working" if kind == "workstream" else "open"
+
+
+def proposal_line(item: Any) -> str:
+    """The owner chat line that approving a suggestion stores: one line,
+    whatever the title holds. Pure."""
+    return APPROVED_PREFIX + (clip(" ".join(str(getattr(item, "title", "") or "").split()), 200)
+                              or "")
 
 
 def is_open(status: str) -> bool:
@@ -198,6 +209,30 @@ def validate_item(kind: str, fields: dict[str, Any]) -> list[str]:
             errors.append("an owner action needs an effort estimate (effort), e.g. `5 min`")
         if not str(fields.get("source_ref") or "").strip():
             errors.append("an owner action must cite its source (source_ref)")
+    if kind == "proposal":
+        # A suggestion is work this desk would do itself: what (title), why
+        # it matters, how (plan) and how big (effort). It is not a chore for
+        # the owner (steps), not a decision (question) and not yet a request
+        # (acceptance criteria are written when it is approved).
+        if not str(fields.get("why") or "").strip():
+            errors.append("a suggestion must say why it matters (why)")
+        plan = fields.get("plan")
+        if not (isinstance(plan, list) and any(isinstance(p, str) and p.strip() for p in plan)):
+            errors.append("a suggestion must say what you would do (plan: a short list)")
+        if not str(fields.get("effort") or "").strip():
+            errors.append("a suggestion needs a rough size (effort), e.g. `one small order`")
+        if fields.get("steps"):
+            errors.append("a suggestion has no steps: steps are for something only the owner "
+                          "can do, which is an owner_action")
+        if str(fields.get("question") or "").strip():
+            errors.append("a suggestion has no question: a decision for the owner is an "
+                          "owner_action with a question")
+        if fields.get("acceptance"):
+            errors.append("a suggestion has no acceptance criteria yet: write them on the "
+                          "request once the owner approves")
+        if fields.get("blocked_on"):
+            errors.append("a suggestion is not blocked on anything (blocked_on): it waits "
+                          "for the owner's Approve or Dismiss")
     return errors
 
 

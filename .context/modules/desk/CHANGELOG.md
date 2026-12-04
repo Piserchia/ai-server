@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions, task A1: rules for suggestion cards
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A1.
+**Files changed**: `src/desk/rules.py` (`MAX_OPEN_PROPOSALS = 3`, `APPROVED_PREFIX`, `proposal_line`, `validate_item("proposal")`: why, plan and effort required; steps, question, acceptance and blocked_on refused), `tests/test_desk_rules.py`.
+**Why**: the owner asked (2026-12-04) that managers propose work for approval instead of handing over chores. A suggestion is work the desk would do itself — not a chore (steps), a decision (question) or yet a request (acceptance).
+**Side effects**: none yet; no tool can create a proposal until task A2.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — the evaluator waits about three minutes at most for the second code review of a worker's push
 
 **Agent task**: Project Desk phase 2 — a finding from the first real work order on production.
