@@ -350,8 +350,14 @@ def test_evidence_from_audit_reads_what_the_worker_ran_not_what_it_says():
     "bash ./scripts/desk-test.sh pytest -q",                 # a file of that name in the clone
     "bash /tmp/x/scripts/desk-test.sh pytest -q",            # or anywhere else
     # honest, but not one plain call: the line on record is not the whole story
-    'cd backend && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
     'bash "/srv/ai server/scripts/desk-test.sh" pytest -q | tail -3',
+    # a `cd` in front is allowed once, with `&&`, to a literal place — nothing else
+    'cd - && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    'cd a b && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    'cd backend ; bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    'cd a && cd b && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    'true && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    './fake x && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',    # not a `cd`
     'bash "/srv/ai server/scripts/desk-test.sh" pytest -q tests/test_one.py',   # label differs
     'bash "/srv/ai server/scripts/desk-test.sh" pytest -q; true',
     'bash "/srv/ai server/scripts/desk-test.sh" "pytest -q',                    # unbalanced quote
@@ -379,6 +385,45 @@ def test_a_matching_label_is_not_enough_to_count_as_wrapped(command, label):
     found = orders.evidence_from_audit(_audit(command, f"DESK-TEST exit=0 cmd={label}"),
                                        wrapper=WRAPPER)
     assert found["tests"][0]["wrapped"] is False and found["tests"][0]["ran"] == command
+
+
+@pytest.mark.parametrize("command", [
+    'cd backend && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    'cd "/tmp/job clone" && bash "/srv/ai server/scripts/desk-test.sh" pytest -q',
+    "cd /tmp/clone && bash '/srv/ai server/scripts/desk-test.sh' pytest   -q",
+])
+def test_a_plain_cd_in_front_of_the_one_call_is_still_wrapped(command):
+    # Third look: 71% of the test commands real workers wrote on production
+    # start with `cd …`. A `cd` to a literal place prints nothing, so the first
+    # line is still the wrapper's.
+    found = orders.evidence_from_audit(_audit(command, "DESK-TEST exit=0 cmd=pytest -q"),
+                                       wrapper=WRAPPER)
+    assert found["tests"][0]["wrapped"] is True
+
+
+@pytest.mark.parametrize("command, label", [
+    # Third look: a substitution runs BEFORE the wrapper and can write a forged
+    # line first; the label it forges can be made to equal the arguments.
+    ('bash "/srv/ai server/scripts/desk-test.sh" false `./f`', "false `./f`"),
+    ('bash "/srv/ai server/scripts/desk-test.sh" "false $(./g)"', "false $(./g)"),
+    ('bash "/srv/ai server/scripts/desk-test.sh" false x#`./f`', "false"),
+    ('cd `./f` && bash "/srv/ai server/scripts/desk-test.sh" false', "false"),
+])
+def test_a_command_substitution_anywhere_is_never_a_plain_call(command, label):
+    found = orders.evidence_from_audit(_audit(command, f"DESK-TEST exit=0 cmd={label}"),
+                                       wrapper=WRAPPER)
+    assert found["tests"][0]["wrapped"] is False
+
+
+def test_a_home_relative_path_is_compared_as_the_shell_expands_it(monkeypatch):
+    # The shell expands `~/` before the wrapper sees it, so the label on the
+    # line holds the expanded path.
+    monkeypatch.setenv("HOME", "/Users/owner")
+    wrapper = "/Users/owner/ai server/scripts/desk-test.sh"
+    found = orders.evidence_from_audit(
+        _audit("bash ~/'ai server'/scripts/desk-test.sh pytest -q ~/clone/tests",
+               "DESK-TEST exit=0 cmd=pytest -q /Users/owner/clone/tests"), wrapper=wrapper)
+    assert found["tests"][0]["wrapped"] is True
 
 
 def test_without_the_servers_path_any_wrapper_of_that_name_is_accepted():

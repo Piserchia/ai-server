@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, milestone 1: two hardenings from the reviewer's third look
+
+**Agent task**: Project Desk phase 2, plan task 12 — the reviewer cleared `38629a5..97ca658` ("LGTM") and suggested two small changes to `orders.plain_wrapper_call`.
+**Files changed**: `src/desk/orders.py` (`plain_wrapper_call`: a command with a backtick or `$(` is never a plain call; one leading `cd <literal place> &&` is accepted; a leading `~/` is compared as the shell expands it), `scripts/desk-test.sh` (`${BASH:-bash}` for the shell-line branch), `skills/pm-worker/SKILL.md` (no `| tail` / `| head`), `.context/SYSTEM.md` (store ↔ orders), the plan, tests.
+**Why**: a command substitution runs before the wrapper and can print a forged line first, with a label made to match; and 71% of the test commands real workers wrote in recent production workspace sessions start with `cd …`, which would all have read as "the worker's claim".
+**Side effects**: none beyond which lines count as evidence.
+**Gotchas discovered**: a lexer does not see every place a shell runs a substitution (a backtick after a mid-word `#` is a comment to `shlex` and code to bash), so that check is on the raw text.
+
 ## 2026-12-04 — Phase 2, milestone 1: the reviewer's second look
 
 **Agent task**: Project Desk phase 2, plan task 12 — the reviewer re-checked the fix pass (`5e8a16e..6eb19ac`) and answered "NOT YET": two must-fixes, both in code that pass had added.

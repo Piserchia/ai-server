@@ -19,6 +19,7 @@ Vocabulary
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from dataclasses import dataclass
@@ -386,29 +387,41 @@ _SHELL_OPERATOR = re.compile(r"^[();<>|&]+$")
 
 
 def plain_wrapper_call(command: str, label: str, wrapper: str | None = None) -> bool:
-    """Pure. Is `command` exactly ONE call of the Desk's test wrapper — nothing
-    before it, nothing after it — whose arguments are the `label` the DESK-TEST
-    line carries? Only then is the line the script's own word about what ran.
+    """Pure. Is `command` exactly ONE call of the Desk's test wrapper whose
+    arguments are the `label` the DESK-TEST line carries? Only then is the
+    line the script's own word about what ran.
 
     `wrapper` is the server's script, path and all; without it any path ending
-    in `TEST_WRAPPER` is accepted. Anything else — a typed line, a `cd … &&`
-    in front, a pipe behind, a file of the same name in the worker's clone —
+    in `TEST_WRAPPER` is accepted. One `cd <a literal place> &&` may come
+    first (it prints nothing, and most workers type one). Anything else — a
+    typed line, any other command in front, a pipe behind, a command
+    substitution anywhere, a file of the same name in the worker's clone —
     is not."""
+    if "`" in command or "$(" in command:
+        # A substitution runs BEFORE the wrapper and can print a forged line
+        # first, with a label made to match. Checked on the raw text: a lexer
+        # does not see every place a shell would run one.
+        return False
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:                       # an unbalanced quote
         return False
+    if (len(tokens) > 3 and tokens[0] == "cd" and tokens[2] == "&&"
+            and tokens[1] != "-" and not _SHELL_OPERATOR.match(tokens[1])):
+        tokens = tokens[3:]                  # `cd -` prints where it went; a plain cd does not
     if len(tokens) < 3 or tokens[0] != "bash":
         return False
-    script = tokens[1]
+    # The shell expands a leading `~/` before the script sees it, so the label
+    # on the line holds the expanded path; compare like with like.
+    script = os.path.expanduser(tokens[1])
     if wrapper is not None:
         if script != wrapper:
             return False
     elif not script.endswith("/" + TEST_WRAPPER):
         return False
-    args = tokens[2:]
+    args = [os.path.expanduser(token) for token in tokens[2:]]
     if any(_SHELL_OPERATOR.match(token) for token in args):
         return False
     return " ".join(" ".join(args).split()) == " ".join(str(label).split())

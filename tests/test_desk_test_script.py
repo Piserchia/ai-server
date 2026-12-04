@@ -11,6 +11,7 @@ both streams itself.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -96,6 +97,14 @@ def test_a_shell_word_as_the_command_is_refused_with_how_to_say_it(args, tmp_pat
     done = _run(*args, cwd=tmp_path)
     assert done.returncode == 2 and "DESK-TEST" not in done.stdout
     assert "quote the whole line" in done.stdout
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="needs zsh")
+def test_a_shell_line_also_runs_when_the_script_is_started_with_zsh():
+    # Third look: `$BASH` is empty there, and the shell line read exit 126.
+    done = subprocess.run(["zsh", str(SCRIPT), "false | cat"], capture_output=True, text=True,
+                          timeout=30)
+    assert done.stdout.splitlines()[0] == "DESK-TEST exit=1 cmd=false | cat"
 
 
 def test_no_command_is_a_usage_error_and_no_evidence():

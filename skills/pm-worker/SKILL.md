@@ -79,8 +79,10 @@ criteria afterwards. You are not the manager and you are not the judge.
    with `cd`, `&&`, a pipe or a variable in front goes as ONE quoted shell
    line (`'cd frontend && npm test'`, `'MM_ENV=test pytest -q'`); left
    unquoted, your shell splits it and the test's exit code is lost. It
-   captures both output streams itself: add no redirection (`>`, `2>&1`) of
-   your own, and never type a `DESK-TEST` line yourself — only one plain call
+   captures both output streams and prints the last lines itself: add no
+   redirection (`>`, `2>&1`) and no `| tail` or `| head` of your own (a pipe
+   into `head` makes a passing test read as failed), and never type a
+   `DESK-TEST` line yourself — only one plain call
    of the wrapper counts as evidence, and the evaluator is shown what your
    shell was given for every other line. A red result is never committed:
    fix it, or stop and report it.

@@ -42,7 +42,7 @@ esac
 if [ "$#" -eq 1 ] && ! command -v "$1" >/dev/null 2>&1; then
     # One argument that is not a program: a shell line. `pipefail`, so a
     # failing test cannot hide behind `| tail`.
-    out=$("$BASH" -o pipefail -c "$1" 2>&1)
+    out=$("${BASH:-bash}" -o pipefail -c "$1" 2>&1)   # $BASH is empty when started with zsh
 else
     case "$1" in
         [A-Za-z_]*=*) out=$(env "$@" 2>&1) ;;      # VAR=value in front of the command

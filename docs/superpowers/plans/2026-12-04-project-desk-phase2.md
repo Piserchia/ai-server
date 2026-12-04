@@ -435,8 +435,9 @@ command. The first rewrite (no file, still `2>&1`) was refused by the real
 guard too. So a worker now runs tests through `scripts/desk-test.sh`, whose
 path is in its brief: no redirection in the worker's command, and the label
 after `cmd=` is written by the script from what really ran. Only ONE plain
-call of the server's own script counts as evidence; a `DESK-TEST` line that
-came about any other way (typed, behind a `cd … &&`, piped, from a file of
+call of the server's own script counts as evidence, optionally after one
+`cd <place> &&`; a `DESK-TEST` line that came about any other way (typed,
+behind another command, piped, with a command substitution, from a file of
 the same name in the clone) is recorded and shown to the evaluator as the
 worker's claim, with what its shell was given. The guard itself
 (`src/runner/guards.py`, protected) is unchanged.
@@ -466,7 +467,8 @@ Deferred, with the reason each is safe to ship:
 9. Two `record_verdict` calls racing from one evaluator session are guarded
    on the order's status only. One session calls it once.
 10. The wrapper's path is under the production checkout, so a call that also
-    has `git …`, `cp`, `rm` or any `>` in it is denied whole by the guard.
+    has a git write verb (`add`, `commit`, `pull --rebase`, `checkout`), `cp`,
+    `rm` or any `>` in it is denied whole by the guard.
     The brief and the skill say to run it in a call of its own; a worker
     that does not loses a turn, not evidence.
 
@@ -509,4 +511,36 @@ order that fails takes its dependents with it in the same tick, so the
 manager is woken once; a director result that is not a mapping no longer
 breaks the step; the roster tests no longer depend on where `SERVER_ROOT`
 points.
+
+### The third look (same reviewer, `6eb19ac..97ca658`): "LGTM — the whole range `38629a5..97ca658` is cleared to merge"
+
+Both must-fixes closed, nothing new broken, 24 mutations of that commit all
+killed. Two things it suggested were taken, test-first, because they decide
+how the first real runs feel:
+
+- **A `cd` in front is accepted.** Of 309 real test commands in recent
+  production workspace sessions, 71% start with `cd …`. One
+  `cd <literal place> &&` before the wrapper call still counts as one plain
+  call (a plain `cd` prints nothing; `cd -` does and is refused).
+- **A command substitution anywhere is never a plain call.** A backtick or
+  `$(…)` runs before the wrapper and can print a forged line first.
+
+Also: a leading `~/` is compared as the shell expands it, and the script's
+shell-line branch works when it is started with zsh.
+
+More deferred minors from that look, all the safe direction:
+
+11. `'… | head -1'` or `'… | grep -q x'` inside a quoted line can read exit
+    141 under `pipefail`: a false red. The worker skill says not to pipe.
+12. An argument the shell rewrites (a glob, `$VAR`) makes the label differ
+    from what was typed: such a line is shown as the worker's claim.
+13. 87% of those real commands carry a redirect and 81% a pipe; a worker that
+    ignores the brief gets a refused call or a "claim" line. It costs a
+    turn, perhaps a fix round, never a wrong pass. Watch the first runs.
+14. Five tests in `tests/test_desk_tools.py` still read the skills under
+    `SERVER_ROOT` (fine in the deploy gate).
+15. An owner who cancels a director job after it dispatched gets "its worker
+    job was cancelled" on the order, not a pass.
+16. A director that dispatched a deploy as kind `task` (its skill forbids
+    it; production has none) would fail its order: the safe direction.
 

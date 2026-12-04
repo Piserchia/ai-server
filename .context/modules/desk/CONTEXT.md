@@ -63,9 +63,12 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   audit log; each entry carries `ran` (what the shell was given) and
   `wrapped`: true only for ONE plain call of the server's own script whose
   arguments are the label on the line (`orders.plain_wrapper_call`; the
-  tick passes the script's absolute path). Every other line — typed by
-  hand, behind a `cd … &&`, piped, a same-named file in the clone — is kept
-  and shown to the evaluator with what the shell was given. A script and
+  tick passes the script's absolute path), optionally after one
+  `cd <literal place> &&`. Every other line — typed by hand, behind any
+  other command, piped, with a command substitution anywhere, from a
+  same-named file in the clone, or with an argument the shell rewrites
+  (a glob, `$VAR`) — is kept and shown to the evaluator with what the shell
+  was given. A script and
   not a shell idiom because the workspace guard counts any `>`, `2>&1`
   included, as a write.
 - **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first

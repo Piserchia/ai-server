@@ -117,7 +117,7 @@ def test_pm_worker_body_says_how_an_order_is_done():
     body = " ".join(body.split())
     for phrase in (
         "do not ask for approval", "git pull --rebase",
-        "scripts/desk-test.sh", "add no redirection", "DESK-TEST",
+        "scripts/desk-test.sh", "add no redirection", "DESK-TEST", "no `| tail` or `| head`",
         "in a Bash call of its own", "ONE quoted shell line",
         "the wrapper is yours to use",      # a guard denial beside it is about the other command
         "`delivery:` block",                # whether a deploy needs the owner is not a worker's
