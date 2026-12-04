@@ -1180,8 +1180,8 @@ async def _verify_writeback(job: Job, result: dict) -> None:
     looked at below is none of theirs — for a dev-repo project it is the
     owner's dev folder — so anything dirty in it is somebody else's, and the
     `_writeback` session would be started, with write access, over files the
-    job never touched. A worker's own changelog duty is in its skill, and its
-    evaluator checks it.
+    job never touched. A worker's own changelog duty is in its skill; its
+    manager can make it an acceptance criterion for the evaluator.
     """
     if is_desk_job(getattr(job, "payload", None), getattr(job, "created_by", None)):
         return

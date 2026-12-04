@@ -748,4 +748,7 @@ measure what Duet actually calls and when, before anything else is designed.
 | (2026-12-04) Run the Pickem sync by hand? | Yes — done, standings current. |
 | (2026-12-04) What does "urgent" mean for alerts? | Keep it as the managers judged; no change to their instructions. |
 | (2026-12-04) What next? | Start phase 2 now. First end-to-end runs: the Props documentation fix, then the stale-player guard. Models: Opus 4.8 builds, Opus 5 checks. |
+| (2026-12-04) The first delivery (Props notes fix)? | Good — closed. |
+| (2026-12-04) Weekly office budget? | $100 a week (was $40), list-equivalent. |
+| (2026-12-04) A link to the card in urgent Telegram alerts? | Yes: `DESK_PUBLIC_URL=https://dashboard.chrispiserchia.com`. |
 

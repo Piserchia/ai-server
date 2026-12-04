@@ -52,10 +52,13 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   on a first `fail` verdict back to `running` as round 2 with the findings
   verbatim, or `→ failed`. Each transition is CLAIMED with
   `store.update_order(expect_status=…)` before its job is created.
-  Before the evaluator starts, the tick waits up to `tick.REVIEW_WAIT_S`
-  (three minutes) for the runner's independent review of the worker's push
-  (`jobs.review_outcome`, stamped after the job reads completed), so the
-  evaluator is shown that verdict.
+  Before the evaluator starts, the tick waits for the runner's independent
+  review of the worker's push (`jobs.review_outcome`, stamped after the job
+  reads completed, typically 30–100 s later), so the evaluator is shown that
+  verdict: until the first tick `tick.REVIEW_WAIT_S` (180 s) after the job
+  ended, so just under four minutes at most. A kind whose skill has no
+  `post_review` would always wait that out — set the wait aside for such a
+  kind when milestone 2 adds one.
   `completed` is not `succeeded`: a worker job that reads completed with a
   reason other than ok or `max_turns` is retried once and then fails; out of
   turns goes to the evaluator. An order whose dependency failed or was

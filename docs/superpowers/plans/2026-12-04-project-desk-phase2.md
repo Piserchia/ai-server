@@ -565,8 +565,10 @@ owner's message went to Vig at 14:03:08. Vig checked first, found three stale
 claims rather than one, recorded the request with five acceptance criteria,
 opened ONE work order and answered at 14:05:49. The worker (`claude-opus-4-8`,
 42 turns, 14 min) changed `.context/CONTEXT.md` and the project's changelog,
-ran the suite through the test wrapper twice (red: its own edit broke a docs
-test; then green) and pushed `70dc5dd` to the project's GitHub `main`. The
+ran the suite through the test wrapper twice (first red with 174 failures,
+which the worker put down mostly to its fresh environment plus one docs test
+its own edit had broken; then green) and pushed `70dc5dd` to the project's
+GitHub `main`. The
 runner's independent review of the push said LGTM. The evaluator
 (`claude-opus-5`, 19 turns, 2 min) checked each criterion against the commit
 and the live site and recorded `pass`. The review wake had Vig record the
@@ -582,8 +584,8 @@ What that run showed, fixed in the next commit:
   Desk jobs are now exempt.
 - **The evaluator was told "not reviewed yet"**: it started two seconds
   after the worker's job read completed, half a minute before the
-  independent review stamped its verdict. The tick now waits up to three
-  minutes for that verdict.
+  independent review stamped its verdict. The tick now waits for that
+  verdict, just under four minutes at most.
 - **"Started from commit: not recorded"**: the clone's starting commit was
   recorded only on the gated (non-Anthropic) lanes. It is recorded for every
   workspace job now.
@@ -591,4 +593,11 @@ What that run showed, fixed in the next commit:
 Not a defect, worth knowing: both wrapped test runs used the one-quoted-line
 form with a `cd` inside, exactly as the brief asks; no call was refused by
 the guard.
+
+**The owner's answers, 2026-12-04 (interview):** the first delivery is
+**Good** (recorded 16:56 EST; the request closed); the weekly office budget
+goes from $40 to **$100** (`DESK_WEEKLY_BUDGET_USD`, production's settings
+file, changed with that OK); urgent Telegram alerts carry **a link to the
+card** (`DESK_PUBLIC_URL=https://dashboard.chrispiserchia.com`). The reviewer
+cleared `d53e27c..f166b78` ("LGTM — cleared to push to main").
 
