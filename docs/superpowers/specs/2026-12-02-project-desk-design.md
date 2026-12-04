@@ -751,4 +751,6 @@ measure what Duet actually calls and when, before anything else is designed.
 | (2026-12-04) The first delivery (Props notes fix)? | Good — closed. |
 | (2026-12-04) Weekly office budget? | $100 a week (was $40), list-equivalent. |
 | (2026-12-04) A link to the card in urgent Telegram alerts? | Yes: `DESK_PUBLIC_URL=https://dashboard.chrispiserchia.com`. |
+| (2026-12-04) Will cards always be chores for me, or will managers ask for approval? | Build Suggestion cards next, ahead of the GPT lane: a manager says what it would do and why, Approve turns it into a request it carries out; at most three open per manager; every board re-sorted into "only you", "decide" and "I can do this". |
+| (2026-12-04) Talk to a manager directly, in the window? | Make the Desk chat live (the reply appears as it is written, follow-ups in seconds), after Suggestion cards. This reverses "no live session" of 2026-12-03. Plan: `plan-2026-12-04-project-desk-suggestions-and-live-chat`. |
 

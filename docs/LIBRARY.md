@@ -26,10 +26,11 @@ Use `python scripts/lib.py status <id>` to check whether a document is current, 
 | `spec-2026-04-20-telegram-interface-redesign` | shipped | 2026-04-20 | Thread-based Telegram conversations replacing the 16 slash commands: every /task opens a reply chain, inline buttons for approve/cancel/rate, four-level error handling. Status line: approved design, ready for … | `docs/superpowers/specs/2026-04-20-telegram-interface-redesign.md` |
 | `spec-2026-04-16-assistant-system-design` | historical | 2026-04-16 | The original system design written before any code: mission and non-goals, the six nouns, the 18-skill catalog, orchestration, the model-selection framework, context and documentation, self-evaluation, self-improvement … | `docs/assistant-system-design.md` |
 
-## Plans (28)
+## Plans (29)
 
 | id | status | date | summary | path |
 |---|---|---|---|---|
+| `plan-2026-12-04-project-desk-suggestions-and-live-chat` | accepted | 2026-12-04 | Two things the owner asked for on 2026-12-04, pulled ahead of the GPT lane: Suggestion cards (a manager says what it would do and why; Approve turns it into a request it carries out) with a one-time re-sort of every … | `docs/superpowers/plans/2026-12-04-project-desk-suggestions-and-live-chat.md` |
 | `plan-2026-12-04-project-desk-phase2` | accepted | 2026-12-04 | Phase 2 ("Ask → delivered") of the Project Desk: work orders, the orchestrator that advances them from the free tick, the `pm-worker` and `pm-evaluate` skills, one automatic fix round, the PM's `review` mode and stuck … | `docs/superpowers/plans/2026-12-04-project-desk-phase2.md` |
 | `plan-2026-12-02-project-desk-phase1` | accepted | 2026-12-02 | Phase 1 ("See") of the Project Desk: migration 009 and the desk ledger, the desk config, a free once-a-minute tick (commit collector, per-request check note, one daily standup wake per active desk), the desk MCP tools … | `docs/superpowers/plans/2026-12-02-project-desk-phase1.md` |
 | `plan-2026-10-28-project-library` | built | 2026-10-28 | Give every design document a machine-readable identity (front-matter: id, type, status, supersedes), generate one small index from it, and let agents fetch a single section by id instead of reading whole files. A test … | `docs/superpowers/plans/2026-10-28-project-library.md` |
