@@ -5,7 +5,7 @@ model: claude-opus-4-8
 effort: high
 permission_mode: bypassPermissions
 required_tools: [Read, Write, Edit, Bash, Glob, Grep, WebFetch]
-max_turns: 90
+max_turns: 130
 isolation: workspace
 subagents: [code-review]
 post_review:
@@ -180,3 +180,8 @@ items" + reasons). Under 15 lines — it lands in Telegram.
 - **`kind` strings for dispatch are literal** — `deploy_director`, never
   `task` (keyword routing over a deploy summary misroutes; incident
   2026-07-31).
+- **The turn cap is 130 and you cannot see it** (2026-12-04: ok runs
+  reached `num_turns` 95–105 under a cap of 90; 11-06 and 11-17 hit the
+  cap, 11-17 with its push and deploy dispatch already landed and only the
+  report lost). Commit early once gates are green; the push, not the
+  report, is the deliverable.

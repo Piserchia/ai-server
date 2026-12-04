@@ -80,9 +80,11 @@ mm-govern: bucket=<slug> mode=apply-system item=<n> — <owner note>      # owne
 1. **Interpreter + timer.** `python3.12 -m venv .venv && .venv/bin/pip
    install -q pytest pyyaml` (never `python`/`python3`); `date +%s >
    /tmp/mm-stage-start-<job-id8>` (your job id is in the system prompt).
-   Seal and close out at **45 minutes**; reserve ~15 turns for close-out.
-   max_turns exhaustion is recorded as *completed* and deletes the workspace —
-   push before the reserve, not after.
+   Seal and close out at **45 minutes**.
+   You cannot see your turn count, so there is no "reserve" to aim at:
+   max_turns exhaustion is recorded as *completed* and deletes the
+   workspace — push finished work the moment it exists, never only at
+   close-out (LOOP.md §4 step 1, reconciled 2026-12-04).
 2. **Preflight.** `PYTHONPATH=shared .venv/bin/python -m mmcore preflight
    --bucket <b>` — exits 0 only when `settings.enabled` is true, python ≥ 3.12
    with `yaml` importable, the clone is on `main` and not behind
