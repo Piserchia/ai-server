@@ -26,13 +26,14 @@ from src.config import settings
 from src.db import QUEUE_JOBS, async_session, redis
 from src.desk import orders, rules, store
 from src.desk.config import DeskConfigError, DeskSpec, load_desks
-from src.gateway.jobs import cancel_job_durable
+from src.gateway.jobs import cancel_job_durable, enqueue_job
 from src.models import DeskItem, DeskMessage, Job, JobStatus, utcnow
+from src.registry import manifest as manifest_registry
 
 logger = logging.getLogger(__name__)
 
 ITEM_ACTIONS: tuple[str, ...] = (
-    "answer", "done", "snooze", "dismiss", "nudge", "cancel", "reopen")
+    "answer", "done", "snooze", "dismiss", "nudge", "cancel", "reopen", "approve")
 
 PM_KIND = "pm"
 CREATED_BY = rules.DESK_CREATED_BY     # "desk" → origin_channel "system": no completion DM
@@ -46,7 +47,7 @@ _DISABLED = "The Desk is switched off (DESK_ENABLED=0)."
 # Which actions each card kind accepts. `reopen` is checked separately (it
 # needs a closed card; every other action needs an open one).
 _ALLOWED: dict[str, tuple[str, ...]] = {
-    "owner_action": ("answer", "done", "snooze", "dismiss", "reopen"),
+    "owner_action": ("answer", "done", "snooze", "dismiss", "reopen", "approve"),
     "request": ("nudge", "cancel", "reopen"),
     "workstream": ("nudge",),
     "proposal": ("dismiss",),
@@ -202,7 +203,9 @@ def order_job_payload(desk: DeskSpec, order: Any, role: str) -> dict[str, Any]:
     payload: dict[str, Any] = {"desk": {
         "role": role, "desk_id": desk.id, "item_id": str(order.item_id),
         "order_id": str(order.id), "round": int(order.round)}}
-    if desk.primary:
+    if desk.primary and order.kind not in orders.NO_EVALUATOR_KINDS:
+        # A deploy director runs from the server root and reads its target
+        # from its description; everything else works in the desk's project.
         payload["project_slug"] = desk.primary
     if role == "worker" and getattr(order, "model", None):
         payload["model"] = order.model          # a judge stays on its own pin
@@ -223,7 +226,13 @@ async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = 
     request = await store.get_item(order.item_id)
     title = (request.title if request else "") or ""
     body = (request.body if request else "") or ""
-    if role == "worker":
+    if role == "worker" and order.kind in orders.NO_EVALUATOR_KINDS:
+        if not desk.deploy_target:
+            raise ActionRefused(f"desk `{desk.id}` has nothing it can deploy")
+        kind = order.kind
+        description = orders.deploy_description(desk.deploy_target, request_title=title,
+                                                order_id=order.id)
+    elif role == "worker":
         kind = order.kind
         description = orders.worker_description(order, request_title=title, request_body=body,
                                                 findings=findings)
@@ -296,6 +305,69 @@ async def cancel_order(order: Any, *, reason: str, actor: str) -> Any | None:
                                                    "reason": evidence["cancel_reason"],
                                                    "jobs_cancelled": len(live)})
     return updated
+
+
+def deploy_autonomy(desk: DeskSpec) -> str | None:
+    """How this desk's project may be deployed, from the project's own
+    manifest: `gated-auto` (an order may deploy it), `human-approval` or
+    `manual-only` (only the owner may), `not-deployable`, or `unknown` when
+    the manifest is missing or unreadable — which is treated as "ask the
+    owner". None when the desk has no deploy target at all.
+
+    This is the Desk's own check. The runner's deploy gate classifies a job
+    the Desk creates as human-triggered (spec §12), so it would let a Desk
+    deploy through on a `human-approval` project."""
+    target = desk.deploy_target
+    if not target:
+        return None
+    if target == "server":
+        return "gated-auto"
+    path = settings.projects_dir / target / "manifest.yml"
+    if not path.exists():
+        return "unknown"
+    try:
+        delivery = manifest_registry.load(path).delivery
+        if not delivery.deployable:
+            return "not-deployable"
+        return str(delivery.deploy.autonomy)
+    except Exception:
+        logger.exception("desk: manifest of %s could not be read", target)
+        return "unknown"
+
+
+async def approve_deploy(card_id: Any) -> DeskItem:
+    """The owner approves deploying a request's work on a project that deploys
+    only with their say-so. The deploy is enqueued as the OWNER's job
+    (`created_by="web"`), not the Desk's: it is their act, its result comes
+    back to them like any job they start, and no agent can reach this."""
+    _require_enabled()
+    try:
+        card = await store.get_item(uuid.UUID(str(card_id)))
+    except ValueError:
+        card = None
+    if card is None:
+        raise NotFound("There is no such card.")
+    if (card.kind != "owner_action" or not rules.is_open(card.status) or not card.parent_id
+            or not str(card.source_ref or "").startswith(rules.DEPLOY_SOURCE_PREFIX)):
+        raise ActionRefused("That card is not an open deploy question.")
+    desk = _desk(card.desk_id)
+    if not desk.deploy_target:
+        raise ActionRefused("This desk has nothing it can deploy.")
+    request = await store.get_item(card.parent_id)
+    title = (request.title if request is not None else card.title) or ""
+    job = await enqueue_job(
+        orders.deploy_description(desk.deploy_target, request_title=title),
+        kind="deploy-director", created_by="web")
+    updated = await store.update_item(card.id, {"status": "approved"})
+    if request is not None and request.status == "needs_owner":
+        await store.update_item(request.id, {"status": "working", "blocked_on": None,
+                                             "blocked_reason": None})
+    await store.log_event(card.desk_id, "owner", "owner_approve_deploy",
+                          item_id=card.parent_id, job_id=job.id,
+                          data={"target": desk.deploy_target})
+    await _owner_says(card.desk_id, f"Approved: deploy {desk.deploy_target} for “{title}”",
+                      item_id=card.parent_id)
+    return updated or card
 
 
 async def approve_spend(card_id: Any) -> DeskItem:
@@ -445,6 +517,17 @@ async def item_action(item_id: str, action: str, *, answer: str | None = None,
         raise ActionRefused(f"{action} is not available for {_KIND_WORDS[item.kind]}")
 
     is_open = rules.is_open(item.status)
+    if action == "approve":
+        # Only two cards carry an approval, and each is the owner's alone:
+        # "go on spending" and "deploy this". Neither has a tool an agent holds.
+        if not is_open:
+            raise ActionRefused(f"This card is already {item.status}.")
+        ref = str(item.source_ref or "")
+        if ref.startswith(rules.SPEND_SOURCE_PREFIX):
+            return await approve_spend(key)
+        if ref.startswith(rules.DEPLOY_SOURCE_PREFIX):
+            return await approve_deploy(key)
+        raise ActionRefused("There is nothing to approve on this card.")
     if action == "reopen":
         if is_open:
             raise ActionRefused("This card is still open.")

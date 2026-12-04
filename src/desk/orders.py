@@ -303,6 +303,15 @@ def evaluator_description(order: Any, *, request_title: str, request_body: str,
     return "\n".join(parts)
 
 
+def deploy_description(target: str, *, request_title: str, order_id: Any = None) -> str:
+    """The job description of a `deploy-director` job. The director reads its
+    target — `server` or a project slug — from the START of its description."""
+    title = " ".join((request_title or "").split())
+    who = (f"work order {order_id}" if order_id is not None
+           else "approved by the owner on the Project Desk")
+    return f"{target} — deploy requested from the Project Desk for “{title}” ({who})"
+
+
 # ── What the audit log proves ───────────────────────────────────────────────
 
 

@@ -458,3 +458,104 @@ async def test_owner_wakes_are_capped_per_day_and_the_message_is_kept(desk, monk
     assert len([m for m in desk.messages if m.author == "system"]) == 1   # said once a day
     # another desk has its own count
     assert await actions.enqueue_pm("platform", "respond", source="owner") is not None
+
+
+# ── deploys: each project's own rule, and the owner's Approve (task 10) ──────
+
+
+def test_deploy_autonomy_reads_the_projects_manifest(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(settings, "server_root", tmp_path)
+    atlas, platform, knowledge = DESKS["atlas"], DESKS["platform"], DESKS["knowledge"]
+    assert actions.deploy_autonomy(knowledge) is None             # no deploy target at all
+    assert actions.deploy_autonomy(atlas) == "unknown"            # no manifest to read
+    (tmp_path / "projects" / "atlas").mkdir(parents=True)
+    (tmp_path / "projects" / "atlas" / "manifest.yml").write_text("name: atlas\n")
+    seen = []
+
+    def load(path, autonomy="human-approval", deployable=True):
+        seen.append(path)
+        return NS(delivery=NS(deployable=deployable, deploy=NS(autonomy=autonomy)))
+
+    monkeypatch.setattr(actions.manifest_registry, "load", load)
+    assert actions.deploy_autonomy(atlas) == "human-approval"
+    assert seen == [tmp_path / "projects" / "atlas" / "manifest.yml"]
+    monkeypatch.setattr(actions.manifest_registry, "load",
+                        lambda path: load(path, "gated-auto"))
+    assert actions.deploy_autonomy(atlas) == "gated-auto"
+    monkeypatch.setattr(actions.manifest_registry, "load",
+                        lambda path: load(path, "gated-auto", deployable=False))
+    assert actions.deploy_autonomy(atlas) == "not-deployable"
+
+    def broken(path):
+        raise ValueError("bad manifest")
+
+    monkeypatch.setattr(actions.manifest_registry, "load", broken)
+    assert actions.deploy_autonomy(atlas) == "unknown"            # unreadable = ask the owner
+    assert platform.deploy_target is None                          # until milestone 2
+
+
+async def test_a_deploy_order_job_names_its_target_and_is_not_scoped_to_the_project(desk):
+    request, order = await _order(desk, kind="deploy-director", title="Deploy the chart",
+                                  brief="Deploy what the first order pushed.",
+                                  acceptance=None, evaluator=None)
+    job = await actions.enqueue_order_job(order, role="worker")
+    assert job.kind == "deploy-director" and job.created_by == "desk"
+    assert job.description.splitlines()[0].startswith("atlas — ")  # the director reads this
+    assert request.title in job.description and str(order.id) in job.description
+    assert "project_slug" not in job.payload                       # it runs from the server root
+    assert job.payload["desk"]["role"] == "worker"
+
+
+async def _deploy_card(desk):
+    request = await desk.create_item("atlas", "request", {
+        "title": "A chart of weekly scores", "body": "please", "status": "needs_owner",
+        "blocked_on": "owner", "blocked_reason": "the deploy needs your approval"},
+        created_by="owner")
+    card = await desk.create_item("atlas", "owner_action", {
+        "title": "Approve deploying atlas", "question": "Deploy it?",
+        "source_ref": f"desk:deploy:{request.id}", "parent_id": request.id},
+        created_by="pm:Ledger")
+    return request, card
+
+
+async def test_approve_enqueues_the_deploy_with_owner_origin_and_closes_the_card(
+        desk, monkeypatch):
+    request, card = await _deploy_card(desk)
+    calls = []
+
+    async def enqueue_job(description, **kwargs):
+        calls.append((description, kwargs))
+        return desk.add_job(kind=kwargs["kind"], description=description, payload=None,
+                            created_by=kwargs["created_by"])
+
+    monkeypatch.setattr(actions, "enqueue_job", enqueue_job)
+    updated = await actions.item_action(str(card.id), "approve")
+    assert updated.status == "approved"
+    (description, kwargs), = calls
+    assert description.startswith("atlas — ") and request.title in description
+    assert kwargs["kind"] == "deploy-director"
+    assert kwargs["created_by"] == "web"            # the owner's own act, not the Desk's
+    assert not kwargs.get("payload")                # no desk payload: an ordinary owner job
+    assert request.status == "working" and request.blocked_reason is None
+    said = [m.body for m in desk.messages if m.author == "owner"]
+    assert said and said[-1].startswith("Approved: deploy atlas")
+    event = next(e for e in desk.events if e.event == "owner_approve_deploy")
+    assert event.data["target"] == "atlas" and event.job_id is not None
+
+
+async def test_approve_routes_a_spend_card_and_refuses_everything_else(desk, monkeypatch):
+    request = await desk.create_item("atlas", "request", {
+        "title": "A chart", "status": "needs_owner"}, created_by="owner")
+    spend = await desk.create_item("atlas", "owner_action", {
+        "title": "This request has cost $26", "source_ref": f"desk:spend:{request.id}",
+        "parent_id": request.id}, created_by="tick")
+    updated = await actions.item_action(str(spend.id), "approve")
+    assert updated.status == "approved" and request.status == "working"
+    plain = await desk.create_item("atlas", "owner_action", dict(OWNER_ACTION),
+                                   created_by="pm:Ledger")
+    with pytest.raises(ActionRefused, match="nothing to approve"):
+        await actions.item_action(str(plain.id), "approve")
+    with pytest.raises(ActionRefused, match="not available"):
+        await actions.item_action(str(request.id), "approve")
+    assert plain.status == "open"

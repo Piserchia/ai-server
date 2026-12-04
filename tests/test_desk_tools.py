@@ -861,7 +861,6 @@ async def test_open_work_order_refusals(ledger, monkeypatch):
         (_order_args(request, evaluator="app-patch"), "evaluator"),
         (_order_args(request, evaluator="no-such-skill"), "evaluator"),
         (_order_args(request, depends_on=[str(uuid.uuid4())]), "depends_on"),
-        (_order_args(request, kind="deploy-director", brief="atlas", acceptance=[]), "deploy"),
         ({"title": "x", "brief": BRIEF, "acceptance": ["a"]}, "id"),
     ]
     for args, message in cases:
@@ -1046,3 +1045,59 @@ async def test_desk_brief_lists_open_orders_and_the_days_budget(ledger):
     assert brief["order_kinds"] == ["pm-worker", "deploy-director"]
     assert brief["budget"]["worker_jobs_today"] == 0 and brief["budget"]["worker_jobs_cap"] == 8
     assert brief["triggers"] == []
+
+
+# ── deploy orders (phase 2, task 10) ────────────────────────────────────────
+
+
+def _autonomy(monkeypatch, value):
+    monkeypatch.setattr(tools.actions, "deploy_autonomy", lambda desk: value)
+
+
+async def test_a_deploy_order_on_a_gated_auto_project_is_opened(ledger, monkeypatch):
+    _autonomy(monkeypatch, "gated-auto")
+    ctx = _ctx(ledger)
+    request = await _request(ledger, status="working")
+    build = await ledger.create_order("atlas", request.id, dict(
+        kind="pm-worker", title="Add the chart", brief=BRIEF, status="passed"))
+    out = await tools.open_work_order(ctx, {
+        "item_id": str(request.id), "kind": "deploy-director", "title": "Deploy the chart",
+        "brief": "Deploy what the first order pushed.", "depends_on": [str(build.id)]})
+    order = ledger.orders[-1]
+    assert out["status"] == "queued" and order.kind == "deploy-director"
+    assert order.evaluator is None and not order.acceptance       # a deploy has no evaluator
+    assert order.depends_on == [str(build.id)] and order.lane == "claude"
+
+
+@pytest.mark.parametrize("autonomy", ["human-approval", "manual-only", "unknown",
+                                      "not-deployable"])
+async def test_a_deploy_the_owner_must_approve_is_refused_and_becomes_one_card(
+        ledger, monkeypatch, autonomy):
+    # The runner's own gate treats a Desk deploy as human-triggered (spec §12),
+    # so THIS check is all that stands between an order and that project's
+    # production.
+    _autonomy(monkeypatch, autonomy)
+    ctx = _ctx(ledger)
+    request = await _request(ledger, status="working")
+    args = {"item_id": str(request.id), "kind": "deploy-director", "title": "Deploy the chart",
+            "brief": "Deploy what the first order pushed."}
+    with pytest.raises(ToolRefused, match="Needs you|not deployable"):
+        await tools.open_work_order(ctx, args)
+    assert ledger.orders == []
+    cards = [i for i in ledger.items if i.source_ref == f"desk:deploy:{request.id}"]
+    if autonomy == "not-deployable":
+        assert cards == [] and request.status == "working"
+        return
+    assert len(cards) == 1 and cards[0].kind == "owner_action" and cards[0].status == "open"
+    assert cards[0].parent_id == request.id and "atlas" in cards[0].title
+    for field in ("why", "unblocks", "question", "effort"):
+        assert getattr(cards[0], field), field
+    assert request.status == "needs_owner"
+    with pytest.raises(ToolRefused, match="Needs you"):
+        await tools.open_work_order(ctx, args)                    # asked twice: still one card
+    assert len([i for i in ledger.items if i.source_ref == f"desk:deploy:{request.id}"]) == 1
+
+
+def test_no_desk_tool_approves_anything():
+    for role in ("pm", "evaluator", "worker"):
+        assert not [s.name for s in tools.specs_for(role) if "approve" in s.name]

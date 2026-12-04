@@ -269,7 +269,9 @@ the stuck protocol, in this order:
    commits and the checks that passed. That marks the request delivered. Then
    tell the owner in the chat, three lines or fewer: what they can now do,
    and where. If it still needs a deploy to be live, order the deploy first
-   and say so instead.
+   and say so instead. A deploy order that passed means the deploy was
+   dispatched, not that it finished: check the redeploy job in `desk_jobs`
+   before you tell the owner something is live.
 
 If you look and there is honestly nothing you can change, write why in the
 request's `blocked_reason`. A wake that changes nothing is counted: after

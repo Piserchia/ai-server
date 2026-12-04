@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 10: deploy orders follow each project's rule; Approve is the owner's
+
+**Agent task**: Project Desk phase 2, plan task 10 (owner decision 2026-12-03: "follow each project's rule").
+**Files changed**: `src/desk/actions.py` (`deploy_autonomy`, `approve_deploy`, `item_action` gains `approve`, a deploy order's job runs from the server root), `src/desk/tools.py` (`_deploy_allowed`), `src/desk/orders.py` (`deploy_description`), `src/desk/rules.py` (`DEPLOY_SOURCE_PREFIX`), `skills/pm/SKILL.md` (a passed deploy order means dispatched), tests.
+**Why**: without deploy orders "delivered" would mean "pushed". With them, a `gated-auto` project goes live under its own gates, and anything else waits for the owner's click.
+**Side effects**: the Desk's `/api/desk/items/{id}/actions` accepts `approve`. An approved deploy is the OWNER's job (`created_by="web"`): it sends the usual completion card and is retried by the runner's own chain, unlike Desk jobs.
+**Gotchas discovered**: `delivery.classify_trigger("desk")` is "human", so the runner will not refuse a Desk deploy on a `human-approval` project; `open_work_order` must. `deploy-director` reads its target from the START of its description and must not be given a `project_slug` (it runs from the server root).
+
 ## 2026-12-04 — Phase 2, tasks 8 and 9: review wakes, backoff, manager health; the manager orders and reviews
 
 **Agent task**: Project Desk phase 2, plan tasks 8 and 9 (one commit: the `review` mode in `rules.PM_MODES` and the skill section that implements it must land together).

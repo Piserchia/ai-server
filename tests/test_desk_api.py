@@ -299,3 +299,30 @@ def test_root_redirects_to_desk(client):
 def test_classic_serves_old_dashboard(client):
     resp = client.get("/classic")
     assert resp.status_code == 200 and "<th>Provider</th>" in resp.text
+
+
+# ── phase 2: the owner's Approve ────────────────────────────────────────────
+
+
+async def test_approve_is_an_owner_route_and_only_for_cards_that_carry_one(
+        client, ledger, monkeypatch):
+    await _seed(ledger)
+    monkeypatch.setattr(settings, "desk_request_pause_usd", 25.0)
+    request = await ledger.create_item("atlas", "request", {
+        "title": "A chart", "status": "needs_owner"}, created_by="owner")
+    spend = await ledger.create_item("atlas", "owner_action", {
+        "title": "This request has cost $26", "source_ref": f"desk:spend:{request.id}",
+        "parent_id": request.id}, created_by="tick")
+    plain = await ledger.create_item("atlas", "owner_action", {
+        "title": "Rotate the keys", "source_ref": "ctx:40"}, created_by="pm:Ledger")
+    res = client.post(f"/api/desk/items/{spend.id}/actions", json={"action": "approve"})
+    assert res.status_code == 200 and res.json()["card"]["status"] == "approved"
+    assert request.status == "working"
+    res = client.post(f"/api/desk/items/{plain.id}/actions", json={"action": "approve"})
+    assert res.status_code == 400 and "nothing to approve" in res.json()["detail"]
+    # the cross-site guard and the kill switch apply to it like any Desk write
+    res = client.post(f"/api/desk/items/{plain.id}/actions", data={"action": "approve"})
+    assert res.status_code == 415
+    monkeypatch.setattr(settings, "desk_enabled", False)
+    res = client.post(f"/api/desk/items/{plain.id}/actions", json={"action": "approve"})
+    assert res.status_code == 409

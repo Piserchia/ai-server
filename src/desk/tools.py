@@ -680,6 +680,41 @@ def _order_evaluator(value: Any) -> str:
     return name
 
 
+async def _deploy_allowed(ctx: ToolContext, desk: DeskSpec, item: Any) -> None:
+    """A deploy may be ORDERED only on a project whose own manifest lets it
+    deploy without the owner (`gated-auto`). Anywhere else the question goes
+    to the owner as one card per request, the request is parked on them, and
+    the order is refused."""
+    autonomy = actions.deploy_autonomy(desk)
+    if autonomy == "gated-auto":
+        return
+    target = desk.deploy_target
+    if autonomy in (None, "not-deployable"):
+        raise ToolRefused("this desk's project is not deployable from the Desk")
+    ref = f"{rules.DEPLOY_SOURCE_PREFIX}{item.id}"
+    if await store.open_item_by_source(ctx.desk_id, ref) is None:
+        rule = ("its manifest could not be read, so the Desk will not deploy it by itself"
+                if autonomy == "unknown"
+                else f"its manifest says `deploy.autonomy: {autonomy}`")
+        await store.create_item(ctx.desk_id, "owner_action", {
+            "title": f"Approve deploying {target} for “{rules.clip(item.title, 80)}”",
+            "why": (f"The work for this request is pushed, but {target} deploys only with "
+                    f"your approval: {rule}."),
+            "unblocks": "that request going live",
+            "question": f"Deploy {target} now?",
+            "effort": "1 min", "severity": "normal", "source": "pm", "source_ref": ref,
+            "parent_id": item.id,
+        }, created_by=f"pm:{ctx.manager_name or 'unknown'}")
+        await store.update_item(item.id, {
+            "status": "needs_owner", "blocked_on": "owner",
+            "blocked_reason": f"waiting for your approval to deploy {target}"})
+        await _log(ctx, "deploy_needs_owner", item_id=item.id,
+                   data={"target": target, "autonomy": autonomy})
+    raise ToolRefused(f"{target} deploys only on the owner's approval. The question is under "
+                      f"Needs you and this request is parked on them: do not order the "
+                      f"deploy again; you are woken when they answer.")
+
+
 async def open_work_order(ctx: ToolContext, args: dict[str, Any]) -> dict[str, Any]:
     _require_pm(ctx)
     if not settings.desk_orders_enabled:
@@ -719,10 +754,12 @@ async def open_work_order(ctx: ToolContext, args: dict[str, Any]) -> dict[str, A
     if fields["lane"] != "claude":
         raise ToolRefused("only the claude lane is open so far; the gpt lane arrives with the "
                           "next milestone")
-    if fields["kind"] in orders.NO_EVALUATOR_KINDS:
-        raise ToolRefused("deploy orders are not switched on yet")
     fields["model"] = _order_model(args.get("model"))
-    fields["evaluator"] = _order_evaluator(args.get("evaluator"))
+    if fields["kind"] in orders.NO_EVALUATOR_KINDS:
+        await _deploy_allowed(ctx, desk, item)        # refuses, or raises the owner action
+        fields.update(evaluator=None, acceptance=None, eval_focus=None, model=None)
+    else:
+        fields["evaluator"] = _order_evaluator(args.get("evaluator"))
     order = await store.create_order(ctx.desk_id, item.id, {**fields, "status": "queued"})
     if item.status != "working":
         await store.update_item(item.id, {"status": "working", "blocked_on": None,

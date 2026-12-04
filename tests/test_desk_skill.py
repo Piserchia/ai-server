@@ -175,6 +175,7 @@ def test_the_manager_knows_how_to_order_work_and_how_to_review_it(pm):
         "worker, evaluation, capability, access, owner decision, quota, external",
         "`record_delivery`", "`item_id`", "blocked_reason", "three",
         "same brief",                       # never re-open an order unchanged
+        "dispatched, not that it finished",  # a passed deploy order is not "live"
     ):
         assert phrase in review, phrase
     for phrase in (

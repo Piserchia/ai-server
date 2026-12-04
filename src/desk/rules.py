@@ -320,6 +320,7 @@ def board_column(item: Any) -> str | None:
 
 
 SPEND_SOURCE_PREFIX = "desk:spend:"     # an OPEN card with this source_ref = paused for spend
+DEPLOY_SOURCE_PREFIX = "desk:deploy:"   # "may this request's work be deployed?" — owner only
 DELIVERED_CLOSE_DAYS = 7                 # a delivery with no feedback closes its request
 
 
