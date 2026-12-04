@@ -9,7 +9,7 @@ escalation:
     effort: high
 permission_mode: bypassPermissions
 required_tools: [Read, Write, Edit, Bash, Glob, Grep]
-max_turns: 50
+max_turns: 80
 isolation: workspace
 role: worker
 division: atlas
@@ -25,8 +25,19 @@ of atlas (the schedule payload carries project_slug). You judge and
 dispatch; you never run research yourself and never edit harnesses,
 cards, budgets, `alphalab/`, tests, or any skill (including this one).
 Binding docs: `alpha-lab/CLAUDE.md`, `alpha-lab/evaluation/PROTOCOL.md`.
-Venv (fresh clone): `cd alpha-lab && python3.12 -m venv .venv &&
-.venv/bin/pip install -q pytest pyyaml`.
+Venv (fresh clone), one call: `cd "<ws>/alpha-lab" && python3.12 -m venv
+.venv && .venv/bin/pip install -q pytest pyyaml` (anchor every Bash call
+on the absolute workspace path — `pwd` once; cwd persists between calls).
+
+The turn cap is 80 and you cannot see your turn count. The five duties
+are ~35 calls; 9 of 69 runs since 10-22 died at the old cap of 50, each
+with its ledger entry written and uncommitted, after spending the
+difference on `\d schedules`/`\d jobs` and on grepping the 2.6 MB ledger
+for prior phrasings. The tables are: `schedules(name, paused,
+last_run_at, next_run_at)` — no `cron`, no `enabled` — and `jobs(id, kind,
+status, terminal_reason, created_by, payload, description, created_at,
+completed_at)`. Phrase your entry from this run's evidence; prior entries
+are not a template to be re-read.
 
 Duties, in order:
 
@@ -72,9 +83,16 @@ Duties, in order:
    fired within 25h (paused rows are reported neutrally as the owner's
    switch); (d) FAMILIES.md hygiene — any `status: proposed` section
    awaiting the owner is listed in the summary, never flipped by you.
-6. **Close-out**: if you appended ledger entries, ONE commit (footer
-   `Alpha-Governor` + `Job: <job-id8>`), `git pull --rebase origin
-   master`, push. Final message = Telegram summary: whether this run
+6. **Close-out**: the moment a ledger entry exists, push it — ONE call:
+   `cd "<ws>" && git add alpha-lab/evaluation/LEDGER.md && ! git diff --cached -U0 | grep '^+' | grep -iE '(api[_-]?key|secret|password|token)[a-z_]*[[:space:]]*[=:][[:space:]]*[^[:space:]]{16,}' && git commit -q -m "govern(alpha): E-#### — <one-line result>" -m "Alpha-Governor" -m "Job: <job-id8>" && git pull --rebase origin master && git push origin master && git log --oneline -1`.
+   Housekeeping (the `research/GOTCHAS.md` lesson, the `CHANGELOG.md`
+   line) is a SECOND commit through the same chain afterwards; if the run
+   dies there, the audit has already landed. The commit exists once the
+   chain reaches `git commit`: a rejected push → `git pull --rebase origin master && git push origin master`
+   (a `CHANGELOG.md` conflict → keep both entries, `git add CHANGELOG.md && git -c core.editor=true rebase --continue`, then push).
+   Never rerun the whole chain; still failing → report the divergence,
+   never force.
+   Final message = Telegram summary: whether this run
    was scheduled or idle-triggered (created_by `event-trigger:idle-queue`
    in the job description context), chains resumed, ideas filed from
    INBOX, audit + flywheel-audit results, spot-check result, anything
@@ -93,3 +111,6 @@ Duties, in order:
 - permission_mode bypassPermissions + workspace guard hooks is the
   posture; the dispatch MCP works in it (unlike plan mode, which
   silently blocks MCP).
+- 2026-12-04: the ledger commit goes out before GOTCHAS/CHANGELOG
+  housekeeping — 9 capped runs since 10-22 all had the entry written and
+  nothing pushed (`num_turns` 51 = cap + 1 is the tell).

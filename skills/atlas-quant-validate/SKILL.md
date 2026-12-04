@@ -9,7 +9,7 @@ escalation:
     effort: xhigh
 permission_mode: bypassPermissions
 required_tools: [Read, Write, Edit, Bash, Glob, Grep]
-max_turns: 60
+max_turns: 90
 isolation: workspace
 subagents: [code-review]
 post_review:
@@ -30,33 +30,60 @@ tune thresholds, never add roster entries beyond proposals, never touch
 any trading vertical. Binding docs: `quant/CLAUDE.md` (Rule 1: reports
 only, no order path), `quant/evaluation/PROTOCOL.md`.
 
+The turn cap is 90 and you cannot see your turn count. The deterministic
+spine (steps 1–3) is four Bash calls and has landed by call ~15 in every
+run; its artifacts are pushed in step 5 BEFORE anything else happens.
+Three of three runs between 2026-11-01 and 2026-11-22 died at the old cap
+of 60 with the sweep finished and unpushed — 11-22 spent thirty calls
+fixing a `--start` bug it had noticed and never committed R-0041..R-0044.
+
+Anchor every Bash call on the absolute path of the workspace root the job
+started in (`pwd` once; the guard hook allows your own workspace path):
+`cd "<ws>/quant" && …`. The cwd persists between calls and snaps back
+after a failed command.
+
 Procedure, in order:
 
-1. **Venv self-heal** (fresh clone): `cd quant && python3.12 -m venv .venv
-   && .venv/bin/pip install -q -e '.[dev]' -e ../tradingcore`.
+1. **Venv self-heal — one call** (fresh clone): `cd "<ws>/quant" && python3.12 -m venv .venv && .venv/bin/pip install -q -e '.[dev]' -e ../tradingcore`.
 2. **Preflight**: `.venv/bin/python -m quantlab.cli preflight`. DISARMED →
    report "desk disarmed, no-op" as the summary and STOP (that is a
    successful run). Exit 3 (creds) → report the provisioning gap and stop.
-3. **Sweep**: `.venv/bin/python -m quantlab.cli sweep` — one report per
-   roster entry (trials land BEFORE reports; the CLI enforces the order).
-   Then **health**: `.venv/bin/python -m quantlab.cli health`.
-4. **Gate**: `.venv/bin/python -m pytest -q` must be green. If you changed
-   any code (normally you change NONE — artifact-only runs are the norm),
-   get the in-session `code-review` subagent's LGTM before committing.
-5. **Close-out**: ONE commit — reports/R-*, health-*.json, trials.jsonl,
-   LEDGER.md entries; message `research(quant): weekly sweep R-#### ..`
-   with footer `Job: <job-id8>`. `git pull --rebase origin master`, push
-   (one retry on reject; still failing → report divergence, do NOT force).
+3. **Sweep + health — one call**: `.venv/bin/python -m quantlab.cli sweep && .venv/bin/python -m quantlab.cli health`
+   — one report per roster entry (trials land BEFORE reports, and the CLI
+   writes the LEDGER VALIDATION entries itself), then the health pass.
+4. **Gate**: `.venv/bin/python -m pytest -q` must be green. An
+   artifact-only run changes no code, so a red here is a finding about the
+   clone, not about your work — report it, do not start fixing.
+5. **Artifact commit + push — FIRST, before any other work.** One Edit for
+   the `CHANGELOG.md` entry and at most one LEDGER NOTE / DECISION-REQUEST
+   entry, then ONE call:
+   `cd "<ws>" && git add quant/reports quant/evaluation CHANGELOG.md && ! git diff --cached -U0 | grep '^+' | grep -iE '(api[_-]?key|secret|password|token|apca)[a-z_]*[[:space:]]*[=:][[:space:]]*[^[:space:]]{16,}' && git commit -q -m "research(quant): weekly sweep R-#### .. — <verdict line>" -m "Job: <job-id8>" && git pull --rebase origin master && git push origin master && git log --oneline -1`
+   The commit exists once the chain reaches `git commit`. A `CHANGELOG.md`
+   conflict in the rebase is the EXPECTED case (every vertical prepends to
+   it): delete the three markers keeping both entries, then
+   `git add CHANGELOG.md && git -c core.editor=true rebase --continue && git push origin master`.
+   A rejected push → `git pull --rebase origin master && git push origin master`.
+   Never rerun the whole chain (a second `git commit` with nothing staged
+   exits 1; mid-rebase it creates a stray commit). Still failing → report
+   the divergence, do NOT force. `.cache/` is gitignored and never added.
 6. **Surface the reports**: if the sweep produced new R-#### directories,
    dispatch ONE gated redeploy via `enqueue_job` (kind `atlas-redeploy`,
    description `redeploy atlas: surface weekly quant sweep <R-ids> on
    /quant`, no payload) — the /quant page reads the runtime clone's
    filesystem, which only advances on a redeploy (2026-09-17 audit
-   finding: without this the page trails the desk by a week). The
-   redeploy's own gates keep old code serving on any red.
+   finding). The redeploy's own gates keep old code serving on any red.
+7. **Code — only now, only if warranted.** A defect you noticed, or a
+   governor FINDING addressed to this lane (GOTCHAS 2026-11-01), is fixed
+   AFTER step 5's push has landed, as a second commit: fix + test, pytest
+   green, in-session `code-review` LGTM, the same commit/rebase/push
+   chain. If the fix will not finish cleanly in this session, a LEDGER
+   NOTE naming the defect is the deliverable — never an uncommitted
+   half-fix. Never edit the staged skill copy under
+   `integrations/ai-server/skills/`.
    Final message = Telegram TL;DR: per-strategy verdict + DSR + worst
-   fold, any HALT from the health pass, any BLOCKED with its reason, and
-   the dispatched redeploy job id.
+   fold, any HALT from the health pass, any BLOCKED with its reason, the
+   artifact commit sha, the dispatched redeploy job id, and the code
+   commit sha if there was one.
 
 ## Gotchas
 
@@ -75,3 +102,6 @@ Procedure, in order:
   report it and continue.
 - permission_mode bypassPermissions + workspace guard hooks is the
   posture; the fence is the guard hooks, not the permission prompt.
+- 2026-12-04: the artifact push comes before everything else because a
+  code side-quest ate the whole budget on 11-22 — four finished reports
+  died with the workspace. Reports first, redeploy second, code third.

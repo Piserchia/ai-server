@@ -62,9 +62,11 @@ and `cycle_id` must equal the `cycle=` token — otherwise stop and report).
    report and stop.
 1. **Interpreter + timer.** `python3.12 -m venv .venv && .venv/bin/pip
    install -q pytest pyyaml`; `date +%s > /tmp/mm-stage-start-<job-id8>`.
-   Check elapsed time before each phase; seal and close out at 45 min;
-   reserve ~15 turns for close-out. max_turns exhaustion is recorded as
-   *completed* and deletes the workspace — push before the reserve.
+   Check elapsed time before each phase; seal and close out at 45 min.
+   You cannot see your turn count, so there is no "reserve" to aim at:
+   max_turns exhaustion is recorded as *completed* and deletes the
+   workspace — push finished work the moment it exists, never only at
+   close-out (LOOP.md §4 step 1, reconciled 2026-12-04).
 2. **Preflight.** `PYTHONPATH=shared .venv/bin/python -m mmcore preflight
    --bucket <b>`. Non-zero → stop, summary says why, no push, no dispatch.
 2a. **Attempt (right after preflight).** `PYTHONPATH=shared
