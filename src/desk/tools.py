@@ -53,6 +53,10 @@ class ToolContext:
     job_id: str
     manager_id: str | None = None
     manager_name: str = ""
+    # Set for a work order's worker and evaluator jobs (phase 2):
+    item_id: str | None = None
+    order_id: str | None = None
+    round: int | None = None
 
 
 class ToolRefused(ValueError):
@@ -84,8 +88,12 @@ def context_from_job(job: Any) -> ToolContext | None:
     desk_id, role = desk.get("desk_id"), desk.get("role")
     if not isinstance(desk_id, str) or not desk_id or not isinstance(role, str) or not role:
         return None
+    round_ = desk.get("round")
     return ToolContext(desk_id=desk_id, role=role, mode=str(desk.get("mode") or ""),
-                       job_id=str(job.id))
+                       job_id=str(job.id),
+                       item_id=str(desk["item_id"]) if desk.get("item_id") else None,
+                       order_id=str(desk["order_id"]) if desk.get("order_id") else None,
+                       round=round_ if isinstance(round_, int) else None)
 
 
 def _require_pm(ctx: ToolContext) -> None:

@@ -338,3 +338,92 @@ async def test_request_intake(desk):
         await actions.request_intake("nope")
     with pytest.raises(ActionRefused, match="no manager"):
         await actions.request_intake("pickem")
+
+
+# ── order jobs (phase 2) ────────────────────────────────────────────────────
+
+BRIEF = ("Goal: add a weekly chart to the standings page. Context: the page is "
+         "app/web/standings.py. Constraints: no new dependency.")
+
+
+async def _order(desk, **over):
+    request = await desk.create_item("atlas", "request", {
+        "title": "A chart of weekly scores", "body": "Can I see each week as a chart?"},
+        created_by="owner")
+    fields = dict(kind="pm-worker", lane="claude", title="Add the chart", brief=BRIEF,
+                  acceptance=["The chart renders for week 9", "pytest is green"],
+                  evaluator="pm-evaluate", status="running")
+    fields.update(over)
+    return request, await desk.create_order("atlas", request.id, fields)
+
+
+async def test_worker_job_shape(desk):
+    request, order = await _order(desk)
+    job = await actions.enqueue_order_job(order, role="worker")
+    assert job.kind == "pm-worker" and job.status == "queued" and job.created_by == "desk"
+    assert job.origin_channel == "system" and job.origin_ref == "desk"
+    assert job.payload == {
+        "project_slug": "atlas",
+        "desk": {"role": "worker", "desk_id": "atlas", "item_id": str(request.id),
+                 "order_id": str(order.id), "round": 1}}
+    assert job.description.splitlines()[0] == "Work order: Add the chart"
+    assert f"Desk-Order: {order.id}" in job.description
+    assert "Can I see each week as a chart?" in job.description and BRIEF in job.description
+    assert await _queue(desk) == [str(job.id)]                      # the tail of the queue
+    stored = await desk.get_order(order.id)
+    assert stored.job_id == job.id
+    assert stored.job_ids == [{"job": str(job.id), "role": "worker", "round": 1}]
+    event = desk.events[-1]
+    assert event.event == "order_job_enqueued" and event.job_id == job.id
+    assert event.data == {"order_id": str(order.id), "role": "worker", "round": 1}
+
+
+async def test_a_fix_round_worker_gets_the_findings_and_a_named_model(desk):
+    _, order = await _order(desk, round=2, model="claude-opus-5", job_ids=[
+        {"job": "11111111-1111-1111-1111-111111111111", "role": "worker", "round": 1}])
+    job = await actions.enqueue_order_job(order, role="worker",
+                                          findings=["The chart is empty for week 9"])
+    assert job.payload["model"] == "claude-opus-5" and job.payload["desk"]["round"] == 2
+    assert "Round 2: the evaluator's findings" in job.description
+    assert "- The chart is empty for week 9" in job.description
+    history = (await desk.get_order(order.id)).job_ids
+    assert [(e["role"], e["round"]) for e in history] == [("worker", 1), ("worker", 2)]
+
+
+async def test_evaluator_job_shape(desk):
+    worker_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    _, order = await _order(desk, status="evaluating", job_id=worker_id, model="claude-opus-5",
+                            evidence={"tests": [{"command": "pytest -q", "exit": 0,
+                                                 "tail": "412 passed"}],
+                                      "base_sha": "abc1234", "denied": 0,
+                                      "review_outcome": "LGTM"},
+                            job_ids=[{"job": worker_id, "role": "worker", "round": 1}])
+    job = await actions.enqueue_order_job(order, role="evaluator")
+    assert job.kind == "pm-evaluate" and job.created_by == "desk"
+    assert job.payload["desk"]["role"] == "evaluator"
+    assert job.payload["desk"]["order_id"] == str(order.id)
+    assert "model" not in job.payload            # a judge stays on its own pin
+    assert job.description.splitlines()[0] == "Evaluate work order: Add the chart"
+    for needed in (f"Job: {worker_id}", "pytest -q", "exit 0", "abc1234", "LGTM"):
+        assert needed in job.description
+    stored = await desk.get_order(order.id)
+    assert stored.eval_job_id == job.id and str(stored.job_id) == worker_id
+    assert stored.job_ids[-1] == {"job": str(job.id), "role": "evaluator", "round": 1}
+
+
+async def test_an_order_job_role_must_be_worker_or_evaluator(desk):
+    _, order = await _order(desk)
+    with pytest.raises(ValueError, match="role"):
+        await actions.enqueue_order_job(order, role="pm")
+
+
+async def test_a_failed_queue_push_leaves_no_queued_order_job(desk, monkeypatch):
+    _, order = await _order(desk)
+    monkeypatch.setattr(actions, "redis", _DeadQueue())
+    with pytest.raises(actions.WakeFailed, match="queue"):
+        await actions.enqueue_order_job(order, role="worker")
+    job = desk.jobs[-1]
+    assert job.status == "cancelled" and job.completed_at is not None
+    stored = await desk.get_order(order.id)
+    assert stored.job_id is None and not stored.job_ids       # nothing recorded for a job that never ran
+    assert "order_job_enqueued" not in desk.event_names("atlas")

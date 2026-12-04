@@ -697,9 +697,34 @@ def test_a_desk_job_never_gets_the_projects_credential_files():
     assert session.provisions_env_files(worker, is_anthropic=True, deliv=deliv) is True
     assert session.provisions_env_files(manager, is_anthropic=True, deliv=deliv) is False
     assert session.provisions_env_files(forged, is_anthropic=True, deliv=deliv) is True
+    # Phase 2: a worker the Desk ordered runs the project's tests and needs
+    # them; the evaluator, like the manager, only reads.
+    def desk_job(role):
+        return SimpleNamespace(created_by="desk", payload={
+            "project_slug": "atlas", "desk": {"role": role, "desk_id": "atlas"}})
+    assert session.provisions_env_files(desk_job("worker"), is_anthropic=True, deliv=deliv) is True
+    assert session.provisions_env_files(desk_job("worker"), is_anthropic=False,
+                                        deliv=deliv) is False
+    assert session.provisions_env_files(desk_job("evaluator"), is_anthropic=True,
+                                        deliv=deliv) is False
+    assert session.provisions_env_files(desk_job("something-new"), is_anthropic=True,
+                                        deliv=deliv) is False
     # unchanged rules: never for another vendor, never without a manifest entry
     assert session.provisions_env_files(worker, is_anthropic=False, deliv=deliv) is False
     assert session.provisions_env_files(worker, is_anthropic=True, deliv=None) is False
     assert session.provisions_env_files(
         worker, is_anthropic=True, deliv=SimpleNamespace(env_files=[])) is False
 
+
+
+def test_the_tool_context_of_an_order_job_names_its_order():
+    order_id, item_id = str(uuid.uuid4()), str(uuid.uuid4())
+    job = SimpleNamespace(id=uuid.uuid4(), created_by="desk", payload={
+        "desk": {"role": "evaluator", "desk_id": "atlas", "item_id": item_id,
+                 "order_id": order_id, "round": 2}})
+    ctx = tools.context_from_job(job)
+    assert (ctx.role, ctx.desk_id, ctx.order_id, ctx.item_id, ctx.round) == (
+        "evaluator", "atlas", order_id, item_id, 2)
+    manager = tools.context_from_job(SimpleNamespace(id=uuid.uuid4(), created_by="desk",
+                                                     payload=PM_PAYLOAD))
+    assert manager.order_id is None and manager.round is None

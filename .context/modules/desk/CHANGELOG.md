@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 4: order jobs — who they are and what they are told
+
+**Agent task**: Project Desk phase 2, plan task 4.
+**Files changed**: `src/desk/actions.py` (`enqueue_order_job`, `order_job_payload`), `src/desk/tools.py` (`ToolContext.item_id/order_id/round`), `src/runner/session.py` (`provisions_env_files` by role), tests (`test_desk_actions.py`, `test_desk_tools.py`, `test_desk_tick.py`).
+**Why**: a worker and an evaluator are ordinary runner jobs the Desk creates; marking them as Desk jobs keeps the runner's escalation chain, Telegram job cards and learning extraction out of an order's accounting.
+**Side effects**: a Desk WORKER's clone now receives the project's `delivery.env_files` (it runs the tests); a manager's and an evaluator's still do not. Nothing creates these jobs until the tick's order step (task 7).
+**Gotchas discovered**: `enqueue_order_job` must be called AFTER the order's status was claimed with a guarded update; it records the job on the order itself. With one primary project per desk, an order on the `knowledge` desk always runs in `research` — a desk with several projects cannot yet say which one an order is for.
+
 ## 2026-12-04 — Phase 2, task 3: order settings and each desk's order list
 
 **Agent task**: Project Desk phase 2, plan task 3.

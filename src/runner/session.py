@@ -50,7 +50,7 @@ from claude_agent_sdk import (
 from src import audit_log
 from src.config import settings
 from src.db import CHANNEL_JOB_DONE, CHANNEL_JOB_STREAM, async_session, redis
-from src.desk.rules import is_desk_job
+from src.desk.rules import desk_role, is_desk_job
 from src.models import Job, JobKind, Project
 from src.registry import models as models_registry
 from src.registry.skills import (
@@ -1531,13 +1531,18 @@ def provisions_env_files(job: Any, *, is_anthropic: bool, deliv: Any) -> bool:
     secret files (`delivery.env_files`)? Pure.
 
     Yes for an Anthropic job on a project that declares some — the workers
-    that run the project need them. Never for a non-Anthropic executor, and
-    never for a Project Desk job: a project manager only reads, reads text
-    written by others, and writes steps the owner will copy, so it is the
-    last session that should hold broker keys."""
+    that run the project need them. Never for a non-Anthropic executor. Of the
+    Project Desk's own jobs only a WORKER gets them (it runs the project's
+    tests); a manager or an evaluator only reads, reads text written by
+    others, and writes words the owner will act on, so it is the last session
+    that should hold broker keys. A desk role this function does not know
+    gets none."""
     if not is_anthropic or deliv is None or not deliv.env_files:
         return False
-    return not is_desk_job(getattr(job, "payload", None), getattr(job, "created_by", None))
+    payload, created_by = getattr(job, "payload", None), getattr(job, "created_by", None)
+    if not is_desk_job(payload, created_by):
+        return True
+    return desk_role(payload, created_by) == "worker"
 
 
 async def _project_slug(job: Job) -> str | None:

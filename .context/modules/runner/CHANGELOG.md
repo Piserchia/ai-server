@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — `provisions_env_files`: of the Desk's jobs, only a worker gets `delivery.env_files`
+
+**Agent task**: Project Desk phase 2, plan task 4.
+**Files changed**: `src/runner/session.py` — `provisions_env_files` reads `desk.rules.desk_role`: a Desk job with role `worker` is provisioned like any Anthropic-lane worker; `pm`, `evaluator` and any unknown role are not.
+**Why**: phase 2's worker runs the project's test command in its clone and needs the files the project declares; the 2026-12-02 rule ("never for a Desk job") was written when the only Desk job was a read-only manager.
+**Side effects**: none for non-Desk jobs or for other vendors' lanes (still never).
+**Gotchas discovered**: none.
+
 ## 2026-12-02 — a Project Desk job's workspace clone gets no `delivery.env_files`
 
 - `src/runner/session.py` — new pure `provisions_env_files(job, *, is_anthropic, deliv)`; `run_session` uses it where it copied manifest-declared secret files into a workspace clone. Unchanged for every other job (Anthropic + manifest entry → copied; non-Anthropic → never). A desk job (`is_desk_job`) is now excluded: a project manager reads the project, reads text written by others and writes steps the owner copies — it never needs, and should never hold, a project's broker keys (atlas declares some). `tests/test_desk_tools.py::test_a_desk_job_never_gets_the_projects_credential_files`.

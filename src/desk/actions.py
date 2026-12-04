@@ -18,13 +18,13 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import timedelta
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from sqlalchemy.exc import IntegrityError
 
 from src.config import settings
 from src.db import QUEUE_JOBS, async_session, redis
-from src.desk import rules, store
+from src.desk import orders, rules, store
 from src.desk.config import DeskConfigError, DeskSpec, load_desks
 from src.models import DeskItem, DeskMessage, Job, JobStatus, utcnow
 
@@ -170,6 +170,81 @@ async def _cancel_unqueued(job: Job, reason: str) -> None:
                 await s.commit()
     except Exception:
         logger.exception("desk: could not cancel unqueued pm job %s", str(job.id)[:8])
+
+
+# ── Order jobs: the worker and the evaluator of a work order ────────────────
+
+
+def order_job_payload(desk: DeskSpec, order: Any, role: str) -> dict[str, Any]:
+    """`payload.desk` is what makes this a Desk job (with `created_by`): the
+    runner then leaves retries, Telegram cards and learning to the Desk."""
+    payload: dict[str, Any] = {"desk": {
+        "role": role, "desk_id": desk.id, "item_id": str(order.item_id),
+        "order_id": str(order.id), "round": int(order.round)}}
+    if desk.primary:
+        payload["project_slug"] = desk.primary
+    if role == "worker" and getattr(order, "model", None):
+        payload["model"] = order.model          # a judge stays on its own pin
+    return payload
+
+
+async def enqueue_order_job(order: Any, *, role: str, findings: Sequence[str] = ()) -> Job:
+    """Create and queue the worker or the evaluator job of `order`, and record
+    it on the order (`job_id` / `eval_job_id`, and the `job_ids` history).
+
+    The caller has already moved the order to the status this job belongs to,
+    with a guarded update, so two ticks cannot both get here for one step. If
+    the queue cannot be reached the job row is cancelled, nothing is recorded
+    on the order and `WakeFailed` is raised: the caller puts the status back."""
+    if role not in orders.ROLES:
+        raise ValueError(f"unknown order job role {role!r}; expected one of {orders.ROLES}")
+    desk = _desk(order.desk_id)
+    request = await store.get_item(order.item_id)
+    title = (request.title if request else "") or ""
+    body = (request.body if request else "") or ""
+    if role == "worker":
+        kind = order.kind
+        description = orders.worker_description(order, request_title=title, request_body=body,
+                                                findings=findings)
+    else:
+        kind = order.evaluator or orders.DEFAULT_EVALUATOR
+        evidence = order.evidence or {}
+        description = orders.evaluator_description(
+            order, request_title=title, request_body=body, worker_job_id=str(order.job_id),
+            evidence=evidence, review_outcome=evidence.get("review_outcome"))
+    job = Job(
+        kind=kind,
+        description=description,
+        payload=order_job_payload(desk, order, role),
+        status=JobStatus.queued.value,
+        created_by=CREATED_BY,
+        origin_channel="system",
+        origin_ref=CREATED_BY,
+    )
+    async with async_session() as s:
+        s.add(job)
+        await s.commit()
+        await s.refresh(job)
+    try:
+        await redis.rpush(QUEUE_JOBS, str(job.id))
+    except Exception as exc:
+        logger.error("desk: queue push failed for %s job %s of order %s: %s",
+                     role, str(job.id)[:8], str(order.id)[:8], exc)
+        await _cancel_unqueued(job, "the job queue could not be reached when this was "
+                                    "enqueued; it never ran")
+        raise WakeFailed("The job queue could not be reached, so the order's "
+                         f"{role} was not started. It is tried again in a minute.") from exc
+    entry = {"job": str(job.id), "role": role, "round": int(order.round)}
+    await store.update_order(order.id, {
+        "job_id" if role == "worker" else "eval_job_id": job.id,
+        "job_ids": [*(order.job_ids or []), entry]})
+    await store.log_event(order.desk_id, "tick", "order_job_enqueued", item_id=order.item_id,
+                          order_id=order.id, job_id=job.id,
+                          data={"order_id": str(order.id), "role": role,
+                                "round": int(order.round)})
+    logger.info("desk: order %s round %s: %s job %s (%s)", str(order.id)[:8], order.round,
+                role, str(job.id)[:8], kind)
+    return job
 
 
 async def request_intake(desk_id: str) -> Job | None:

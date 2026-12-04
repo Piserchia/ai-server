@@ -762,6 +762,47 @@ async def test_desk_job_gets_no_telegram_card(monkeypatch):
     assert len(sent) == 1 and sent[0].notice_kind == "job_failed"
 
 
+@pytest.mark.parametrize("role, kind", [("worker", "pm-worker"), ("evaluator", "pm-evaluate")])
+async def test_order_jobs_are_not_escalated_and_send_no_telegram_card(monkeypatch, role, kind):
+    # The orchestrator owns retries for an order (spec §8): the runner's own
+    # chain would run outside the order's rounds and budget.
+    from src.runner import main as runner_main
+
+    job = _runner_job({"project_slug": "atlas", "desk": {
+        "role": role, "desk_id": "atlas", "order_id": str(uuid.uuid4()), "round": 1}})
+    job.kind = job.resolved_skill = kind
+    spawned, audits, sent = [], [], []
+
+    async def no_enqueue(*a, **k):
+        spawned.append((a, k))
+
+    class _DB:
+        def __call__(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, model, key):
+            return job
+
+    async def record(notice):
+        sent.append(notice)
+
+    monkeypatch.setattr(runner_main, "enqueue_job", no_enqueue)
+    monkeypatch.setattr(runner_main.audit_log, "append",
+                        lambda job_id, kind, **kw: audits.append((kind, kw)))
+    monkeypatch.setattr(runner_main, "async_session", _DB())
+    monkeypatch.setattr(runner_main, "enqueue_notice", record)
+    await runner_main._maybe_escalate(job)
+    await runner_main._enqueue_job_notice(job.id, "failed")
+    assert spawned == [] and sent == []
+    assert audits == [("escalation_skipped", {"reason": "desk job"})]
+
+
 def test_runner_starts_the_desk_loop_and_skips_learning_for_desk_jobs():
     import inspect
 
