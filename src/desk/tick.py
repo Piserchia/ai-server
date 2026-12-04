@@ -600,6 +600,20 @@ async def _start_worker(order: Any, step: orders.Step) -> bool:
     return True
 
 
+REVIEW_WAIT_S = 180
+
+
+def _review_pending(worker_job: Any, now: datetime) -> bool:
+    """The independent code review of a worker's push runs AFTER its job reads
+    `completed` (about half a minute) and then stamps `review_outcome`. Wait
+    for it, so the evaluator is shown that verdict — but not for long: a
+    review that is skipped (nothing to diff) or times out stamps nothing."""
+    if worker_job is None or getattr(worker_job, "review_outcome", None) is not None:
+        return False
+    done = getattr(worker_job, "completed_at", None)
+    return done is not None and (_aware(now) - _aware(done)).total_seconds() < REVIEW_WAIT_S
+
+
 async def _start_evaluator(order: Any, step: orders.Step, worker_job: Any) -> bool:
     previous = order.status
     evidence = dict(order.evidence or {})
@@ -732,6 +746,8 @@ async def _advance_orders(desks: dict[str, Any], now: datetime) -> dict[str, Any
                     out["started"] += 1
                     started_today[order.desk_id] += 1
             elif step.action in ("start_evaluator", "retry_evaluator"):
+                if step.action == "start_evaluator" and _review_pending(worker_job, now):
+                    continue                    # next tick: its push is still being reviewed
                 if await _start_evaluator(order, step, jobs.get(order.job_id)):
                     out["evaluating"] += 1
             elif step.action in ("pass", "fail"):

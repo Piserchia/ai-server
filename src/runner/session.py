@@ -1710,11 +1710,13 @@ async def run_session(job: Job) -> dict[str, Any]:
             if provisions_env_files(job, is_anthropic=is_anthropic, deliv=deliv):
                 env_files_copied = workspaces.provision_env_files(
                     ws.path, canonical_cwd, deliv.env_files)
-            if not is_anthropic:
-                # The base the pre-push gate diffs against (T5). Recorded
-                # before any process runs; a missing base fails the gate
-                # closed (`review.diff_for_gate` raises).
-                base_sha = workspaces.head_sha(ws.path)
+            # Where this job's clone started. For a non-Anthropic job it is
+            # the base the pre-push gate diffs against (T5): recorded before
+            # any process runs, and a missing base fails the gate closed
+            # (`review.diff_for_gate` raises). For every other workspace job
+            # it is only a record — the Project Desk shows its evaluator where
+            # a round began. `head_sha` answers None rather than raise.
+            base_sha = workspaces.head_sha(ws.path)
             audit_log.append(job_id, "workspace_created",
                              workspace=str(ws.path), canonical=str(canonical_cwd),
                              isolation=isolation, env_files=env_files_copied,

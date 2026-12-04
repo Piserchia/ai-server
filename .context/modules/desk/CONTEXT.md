@@ -52,6 +52,10 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
   on a first `fail` verdict back to `running` as round 2 with the findings
   verbatim, or `→ failed`. Each transition is CLAIMED with
   `store.update_order(expect_status=…)` before its job is created.
+  Before the evaluator starts, the tick waits up to `tick.REVIEW_WAIT_S`
+  (three minutes) for the runner's independent review of the worker's push
+  (`jobs.review_outcome`, stamped after the job reads completed), so the
+  evaluator is shown that verdict.
   `completed` is not `succeeded`: a worker job that reads completed with a
   reason other than ok or `max_turns` is retried once and then fails; out of
   turns goes to the evaluator. An order whose dependency failed or was

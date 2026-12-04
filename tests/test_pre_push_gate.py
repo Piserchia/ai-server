@@ -406,7 +406,10 @@ async def test_gate_runs_only_for_non_anthropic_lanes(harness):
     assert h.synced == [h.created[0]] and h.cleaned == [(h.created[0], False)]
     assert "merge_gate_verdict" not in _kinds(job.id)
     assert result["review_outcome"] is None             # uniform shape, like model_served
-    assert _event(job.id, "workspace_created")["base_sha"] is None   # no base recorded
+    # The base IS recorded for every workspace job since 2026-12-04 (the
+    # Project Desk shows an evaluator where a round began). It is a record
+    # only: the gate above is keyed on the provider, never on the base.
+    assert _event(job.id, "workspace_created")["base_sha"] == h.base_sha
 
 
 async def test_lgtm_commits_with_trailers_then_syncs(harness):

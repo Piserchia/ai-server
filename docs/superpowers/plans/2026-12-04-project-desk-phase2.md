@@ -554,3 +554,41 @@ SCRIPT token (after the lexer has removed the quotes) accepted a decoy at
 was pushed; the one-line fix (compare the script as typed) is the next
 commit on the branch and ships with the next reviewed change.
 
+### Deployed, and the first real request (2026-12-04)
+
+Deployed 13:58–14:01 EST by the autopilot: production on `d53e27c`, alembic
+`010`, the runner restarted by the new script, nothing killed, no error in the
+runner log.
+
+**Acceptance run 1 — the Props notes fix: delivered in 20 minutes.** The
+owner's message went to Vig at 14:03:08. Vig checked first, found three stale
+claims rather than one, recorded the request with five acceptance criteria,
+opened ONE work order and answered at 14:05:49. The worker (`claude-opus-4-8`,
+42 turns, 14 min) changed `.context/CONTEXT.md` and the project's changelog,
+ran the suite through the test wrapper twice (red: its own edit broke a docs
+test; then green) and pushed `70dc5dd` to the project's GitHub `main`. The
+runner's independent review of the push said LGTM. The evaluator
+(`claude-opus-5`, 19 turns, 2 min) checked each criterion against the commit
+and the live site and recorded `pass`. The review wake had Vig record the
+delivery at 14:23:15 and tell the owner. Whole request: $7.40 list-equivalent
+(manager $3.00 in two sessions, worker $2.49, evaluator $1.27, and $0.64 of
+waste, below).
+
+What that run showed, fixed in the next commit:
+
+- **Four `_writeback` sessions**, one after each Desk job, because the
+  owner's Props dev folder holds a stray untracked file. The runner's
+  write-back check judges the delivery checkout, which no Desk job works in.
+  Desk jobs are now exempt.
+- **The evaluator was told "not reviewed yet"**: it started two seconds
+  after the worker's job read completed, half a minute before the
+  independent review stamped its verdict. The tick now waits up to three
+  minutes for that verdict.
+- **"Started from commit: not recorded"**: the clone's starting commit was
+  recorded only on the gated (non-Anthropic) lanes. It is recorded for every
+  workspace job now.
+
+Not a defect, worth knowing: both wrapped test runs used the one-quoted-line
+form with a `cd` inside, exactly as the brief asks; no call was refused by
+the guard.
+

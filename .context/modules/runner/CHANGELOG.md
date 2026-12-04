@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — no `_writeback` session after a Project Desk job; every workspace job records where its clone started
+
+**Agent task**: Project Desk phase 2 — two findings from the first real work order on production (Props, 14:03–14:23 EST).
+**Files changed**: `src/runner/main.py` (`_verify_writeback` returns at once for a Desk job), `src/runner/session.py` (`workspace_created.base_sha` is recorded for every workspace job, not only non-Anthropic ones), `src/audit_log.py` (the event's note), `tests/test_desk_runner_poststeps.py` (new), `tests/test_pre_push_gate.py` (one expectation).
+**Why**: the write-back check looks at the checkout a job is delivered from — for a dev-repo project the owner's dev folder — and starts a `_writeback` session there when it is dirty. A Desk job never works in that folder (managers and evaluators are read-only; a worker's clone is deleted), so one stray untracked wheel file in Props' dev folder gave all four Desk jobs of one request a `_writeback` child: four sessions with write access to a folder none of them had touched, $0.64 list-equivalent of a $7.40 request. And the evaluator was told "Started from commit: not recorded" because the base was recorded only for the gated lanes.
+**Side effects**: none for a job the Desk did not create (a forged `payload.desk` from another creator is still an ordinary job). The pre-push gate is keyed on the provider, not on the base, so recording the base changes nothing for the Anthropic lane.
+**Gotchas discovered**: `_verify_writeback` judges the DELIVERY checkout, not the job's own clone; for any workspace-isolated job a dirty canonical says nothing about what that job did. Only Desk jobs are exempted here; the general case is unchanged and recorded as a follow-up.
+
 ## 2026-12-04 — the dispatch tool refuses the Desk's worker and evaluator
 
 **Agent task**: Project Desk phase 2, milestone 1 review fix (M10).

@@ -419,9 +419,12 @@ def _job_of(world, order, role="worker"):
 
 
 def _end(job, status="completed", reason="ok", *, cost=None, error=None):
+    """The job ended — ten minutes ago, so the short wait for the second code
+    review of a worker's push (tick.REVIEW_WAIT_S) is over unless a test says
+    otherwise."""
     job.status, job.terminal_reason = status, reason
     job.cost_usd_list, job.error_message = cost, error
-    job.completed_at = _now()
+    job.completed_at = _now() - timedelta(minutes=10)
 
 
 class _Clock:
@@ -1217,6 +1220,46 @@ async def test_a_same_named_script_in_the_workers_clone_is_not_the_servers_wrapp
     assert order.status == "evaluating"
     assert [(t["command"], t["wrapped"]) for t in order.evidence["tests"]] == [("pytest -q", False)]
     assert "not one plain call" in _job_of(world, order, "evaluator").description
+
+
+async def test_the_evaluator_waits_a_little_for_the_second_code_review(world):
+    # First real order, 2026-12-04: the worker's job read `completed`, the
+    # tick started the evaluator two seconds later, and the independent review
+    # of the push stamped "LGTM" half a minute after that. The evaluator was
+    # told "not reviewed yet".
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    await clock.tick()
+    worker = _job_of(world, order)
+    world.audit[str(worker.id)] = TEST_RUN
+    _end(worker)
+    worker.completed_at = clock.now                      # it ended this minute
+    worker.review_outcome = None
+    out = await clock.tick()
+    assert order.status == "running" and out["orders"]["evaluating"] == 0    # waiting
+    worker.review_outcome = "BLOCKED: the migration drops a column"
+    await clock.tick()
+    assert order.status == "evaluating"
+    assert order.evidence["review_outcome"].startswith("BLOCKED")
+    assert "BLOCKED: the migration drops a column" in _job_of(world, order, "evaluator").description
+
+
+async def test_a_review_that_never_reports_does_not_hold_the_evaluator_for_long(world):
+    # A review can be skipped (nothing to diff) or time out: it stamps nothing.
+    clock = await _clock(world)
+    _, order = await _ordered(world)
+    await clock.tick()
+    worker = _job_of(world, order)
+    world.audit[str(worker.id)] = TEST_RUN
+    _end(worker)
+    worker.completed_at = clock.now
+    worker.review_outcome = None
+    waited = 0
+    while order.status == "running" and waited < 10:
+        await clock.tick()
+        waited += 1
+    assert order.status == "evaluating" and 2 <= waited <= 4          # about three minutes
+    assert "not reviewed yet" in _job_of(world, order, "evaluator").description
 
 
 async def test_an_order_whose_dependency_was_cancelled_fails_and_wakes_a_review(world):

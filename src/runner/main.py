@@ -1174,7 +1174,17 @@ async def _verify_writeback(job: Job, result: dict) -> None:
     """
     After a session completes, check if it modified non-doc files without
     updating any CHANGELOG. If so, enqueue a child `_writeback` job.
+
+    Never for a Project Desk job (2026-12-04): a manager and an evaluator are
+    read-only, and a worker builds in a clone that is deleted. The checkout
+    looked at below is none of theirs — for a dev-repo project it is the
+    owner's dev folder — so anything dirty in it is somebody else's, and the
+    `_writeback` session would be started, with write access, over files the
+    job never touched. A worker's own changelog duty is in its skill, and its
+    evaluator checks it.
     """
+    if is_desk_job(getattr(job, "payload", None), getattr(job, "created_by", None)):
+        return
     # Resolve the cwd the session ran in (delivery-aware — dev-repo projects
     # commit to the dev repo, not the runtime clone).
     cwd = await session_mod._resolve_cwd(job, job.resolved_skill)

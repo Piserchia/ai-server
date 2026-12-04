@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — the evaluator waits up to three minutes for the second code review of a worker's push
+
+**Agent task**: Project Desk phase 2 — a finding from the first real work order on production.
+**Files changed**: `src/desk/tick.py` (`REVIEW_WAIT_S`, `_review_pending`; `_advance_orders` skips starting the evaluator while it is true), `tests/test_desk_tick.py`.
+**Why**: the worker's job read `completed` at 14:19:57, the tick started the evaluator at 14:19:59, and the runner's independent review of the push stamped "LGTM" about half a minute later. The evaluator was told "Second code review of its push: not reviewed yet". Had that review found a problem, the evaluator would not have seen it.
+**Side effects**: an order moves from built to being checked up to three minutes later when the review stamps nothing (it is skipped when there is no diff, and can time out).
+**Gotchas discovered**: `jobs.review_outcome` is written AFTER `status = completed` (`runner.main._maybe_review` never re-statuses a job), so "completed" does not mean "reviewed".
+
 ## 2026-12-04 — the test wrapper's path is compared as typed
 
 **Agent task**: Project Desk phase 2 — the one non-blocking finding of the reviewer's last check before the milestone 1 push.
