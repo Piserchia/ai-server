@@ -31,7 +31,9 @@ owner ──► desk_app (browser) ──► /api/desk/*  (gateway: desk_api.py)
 - **Ledger** — eight `desk_*` tables (`src/models.py`, migrations 009 and 010).
   `desk_id` is a key of `desk.yml`, not a foreign key.
 - **`desk.yml`** — static facts per desk: projects, repos, skill prefixes,
-  documents to read first, PM name and voice, bench, launch cards.
+  documents to read first, PM name and voice, bench, launch cards, and
+  `orders:` — the kinds of work that desk's manager may order and its deploy
+  target.
 - **Tick** (`tick.py`, fifth runner task) — free: hires and seeds on first
   run, collects commits every 10 minutes, writes each open request's check
   note in words, re-wakes a PM whose owner message went unanswered (3 tries),
@@ -73,6 +75,10 @@ and strips a `desk` payload key.
 | `DESK_WEEKLY_BUDGET_USD` | `40` | List-equivalent cost of desk sessions (kind `pm`) over the trailing 7 days above which the tick wakes no PM on its own. Owner messages always wake one. Never a bill |
 | `DESK_SYSTEM_WAKES_PER_DAY` | `6` | Cap on tick-initiated wakes per desk per UTC day |
 | `DESK_ALERTS_ENABLED` | `1` | `0` = no Telegram message for urgent "Needs you" cards; nothing else changes |
+| `DESK_ORDERS_ENABLED` | `1` | `0` = no work order is opened or advanced; running jobs finish; boards and chat keep working |
+| `DESK_ORDERS_PER_REQUEST` | `6` | Most orders one request may have |
+| `DESK_WORKER_JOBS_PER_DAY` | `8` | Most worker jobs one desk may start per UTC day |
+| `DESK_REQUEST_PAUSE_USD` | `25` | List-equivalent worker spend at which a request pauses and asks the owner whether to continue |
 | `DESK_PUBLIC_URL` | empty | The dashboard's address as the owner opens it (e.g. `https://dashboard.example.com`). When set, an alert ends with a link to the card; when empty it says where to look |
 
 ## Key rules

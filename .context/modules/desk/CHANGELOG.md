@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Phase 2, task 3: order settings and each desk's order list
+
+**Agent task**: Project Desk phase 2, plan task 3.
+**Files changed**: `src/config.py` and `.env.example` (`DESK_ORDERS_ENABLED`, `DESK_ORDERS_PER_REQUEST`, `DESK_WORKER_JOBS_PER_DAY`, `DESK_REQUEST_PAUSE_USD`), `src/desk/config.py` (`DeskSpec.order_kinds`, `.deploy_target`, the `orders:` block), `desk.yml`, `tests/test_desk_config.py`.
+**Why**: what a manager may order is tracked configuration the manager cannot edit; the loader refuses a roster that lists a kind `orders.is_forbidden_kind` rejects.
+**Side effects**: none at runtime until the order tools exist (task 6). `platform` lists nothing: the server repository is ordered through `server-patch` / `new-skill` in milestone 2.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Phase 2, task 2: migration 010 and the work-order store
 
 **Agent task**: Project Desk phase 2, plan task 2.

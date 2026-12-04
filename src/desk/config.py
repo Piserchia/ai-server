@@ -23,6 +23,7 @@ from typing import Any, Mapping
 import yaml
 
 from src.config import settings
+from src.desk import orders
 
 DESK_FILE_NAME = "desk.yml"
 DEFAULT_DESK = "platform"          # spec §5.2: a job that matches no desk belongs here
@@ -73,6 +74,8 @@ class DeskSpec:
     bench: tuple[Persona, ...]
     seed: tuple[SeedCard, ...]
     active: bool
+    order_kinds: tuple[str, ...] = ()      # what this desk's manager may order (spec §5.6)
+    deploy_target: str | None = None       # what `deploy-director` is told; None = no deploys
 
 
 # ── Parsing ─────────────────────────────────────────────────────────────────
@@ -94,6 +97,40 @@ def _strs(value: Any, desk_id: str, field: str) -> tuple[str, ...]:
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise DeskConfigError(f"desk `{desk_id}`: `{field}` must be a list of strings")
     return tuple(v.strip() for v in value if v.strip())
+
+
+_ORDER_KEYS = frozenset({"kinds", "deploy"})
+_DEPLOY_KIND = "deploy-director"
+
+
+def _orders(value: Any, desk_id: str, has_project: bool) -> tuple[tuple[str, ...], str | None]:
+    """A desk's `orders:` block → (kinds, deploy target). No block means the
+    plain worker for a desk that has a project and nothing for one that does
+    not (the server itself is ordered through platform kinds). A kind that
+    may never be ordered is refused here, at load, whatever the board says."""
+    if value is None:
+        return ((orders.DEFAULT_KIND,) if has_project else ()), None
+    if not isinstance(value, dict):
+        raise DeskConfigError(f"desk `{desk_id}`: `orders` must be a mapping")
+    unknown = sorted(set(value) - _ORDER_KEYS)
+    if unknown:
+        raise DeskConfigError(f"desk `{desk_id}`: `orders` has unknown key(s) {unknown}")
+    raw_kinds = value.get("kinds")
+    if raw_kinds is not None and not isinstance(raw_kinds, list):
+        raise DeskConfigError(f"desk `{desk_id}`: `orders.kinds` must be a list of skill names")
+    kinds = tuple(orders.normalize_kind(k) for k in _strs(raw_kinds, desk_id, "orders.kinds"))
+    for kind in kinds:
+        if orders.is_forbidden_kind(kind):
+            raise DeskConfigError(f"desk `{desk_id}`: `{kind}` may not be ordered from the Desk")
+    deploy = str(value.get("deploy") or "").strip() or None
+    if _DEPLOY_KIND in kinds and deploy is None:
+        raise DeskConfigError(
+            f"desk `{desk_id}`: `{_DEPLOY_KIND}` is listed but `orders.deploy` does not say "
+            f"what it deploys")
+    if deploy is not None and _DEPLOY_KIND not in kinds:
+        raise DeskConfigError(
+            f"desk `{desk_id}`: `orders.deploy` is set but `{_DEPLOY_KIND}` is not in its kinds")
+    return kinds, deploy
 
 
 def _persona(value: Any, desk_id: str, field: str) -> Persona:
@@ -183,6 +220,7 @@ def parse_desks(raw: Any) -> dict[str, DeskSpec]:
         repos = tuple(_repo(r, desk_id) for r in (body.get("repos") or []))
         if not repos:
             raise DeskConfigError(f"desk `{desk_id}` needs at least one repo")
+        order_kinds, deploy_target = _orders(body.get("orders"), desk_id, primary is not None)
         desks[desk_id] = DeskSpec(
             id=desk_id,
             label=str(body.get("label") or desk_id).strip(),
@@ -195,6 +233,8 @@ def parse_desks(raw: Any) -> dict[str, DeskSpec]:
             bench=bench,
             seed=tuple(_seed(c, desk_id) for c in (body.get("seed") or [])),
             active=bool(body.get("active", False)),
+            order_kinds=order_kinds,
+            deploy_target=deploy_target,
         )
     return desks
 

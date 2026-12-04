@@ -121,6 +121,15 @@ class Settings(BaseSettings):
     # set, an alert ends with a link to the card.
     desk_alerts_enabled: bool = True
     desk_public_url: str = ""
+    # Work orders (Desk phase 2). DESK_ORDERS_ENABLED=0 stops only them: no
+    # order is opened or advanced, running jobs finish, boards and chat keep
+    # working. The caps are the spec's (§5.6): orders per request, worker jobs
+    # per desk per UTC day, and the list-equivalent worker spend at which a
+    # request pauses and asks the owner whether to continue.
+    desk_orders_enabled: bool = True
+    desk_orders_per_request: int = 6
+    desk_worker_jobs_per_day: int = 8
+    desk_request_pause_usd: float = 25.0
 
     # Domain (Phase 3+)
     server_domain: str = ""

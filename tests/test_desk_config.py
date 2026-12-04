@@ -155,6 +155,10 @@ def test_settings_defaults():
     assert fields["desk_system_wakes_per_day"].default == 6
     assert fields["desk_alerts_enabled"].default is True
     assert fields["desk_public_url"].default == ""
+    assert fields["desk_orders_enabled"].default is True
+    assert fields["desk_orders_per_request"].default == 6
+    assert fields["desk_worker_jobs_per_day"].default == 8
+    assert fields["desk_request_pause_usd"].default == 25.0
 
 
 def test_the_production_checkout_is_never_fetched_by_the_collector():
@@ -163,3 +167,56 @@ def test_the_production_checkout_is_never_fetched_by_the_collector():
     desks = load_desks(REPO / "desk.yml")
     assert [r.fetch for r in desks["platform"].repos] == [False]
     assert all(r.fetch for r in desks["atlas"].repos)
+
+
+# ── what a desk may order (phase 2) ─────────────────────────────────────────
+
+_ORDERS = """    orders:
+      kinds: [pm-worker, deploy-director, research-report]
+      deploy: alpha
+"""
+
+
+def test_orders_block_parses(tmp_path):
+    desk = load_desks(_write(tmp_path, _MINIMAL + _ORDERS))["alpha"]
+    assert desk.order_kinds == ("pm-worker", "deploy-director", "research-report")
+    assert desk.deploy_target == "alpha"
+
+
+def test_orders_default_is_the_plain_worker_for_a_desk_with_a_project(tmp_path):
+    desk = load_desks(_write(tmp_path, _MINIMAL))["alpha"]
+    assert desk.order_kinds == ("pm-worker",) and desk.deploy_target is None
+    no_project = _MINIMAL.replace("projects: [alpha]", "projects: []").replace(
+        "primary: alpha", "primary: null")
+    assert load_desks(_write(tmp_path, no_project))["alpha"].order_kinds == ()
+    empty = load_desks(_write(tmp_path, _MINIMAL + "    orders: {kinds: []}\n"))["alpha"]
+    assert empty.order_kinds == ()            # an explicit empty list means none
+
+
+@pytest.mark.parametrize("block, message", [
+    ("    orders: {kinds: [pm-worker], color: red}\n", "alpha.*orders.*color"),
+    ("    orders: {kinds: [pm-worker, god]}\n", "alpha.*god.*may not be ordered"),
+    ("    orders: {kinds: [pm-worker, mm-execute]}\n", "alpha.*mm-execute.*may not be ordered"),
+    ("    orders: {kinds: [atlas-redeploy]}\n", "alpha.*atlas-redeploy.*may not be ordered"),
+    ("    orders: {kinds: [pm-worker, deploy-director]}\n", "alpha.*deploy-director.*deploy"),
+    ("    orders: {kinds: [pm-worker], deploy: alpha}\n", "alpha.*deploy.*deploy-director"),
+    ("    orders: {kinds: pm-worker}\n", "alpha.*kinds.*list"),
+    ("    orders: [pm-worker]\n", "alpha.*orders.*mapping"),
+])
+def test_orders_block_errors(tmp_path, block, message):
+    with pytest.raises(DeskConfigError, match=message):
+        load_desks(_write(tmp_path, _MINIMAL + block))
+
+
+def test_repo_file_order_lists():
+    from src.desk import orders
+    desks = load_desks(REPO / "desk.yml")
+    for slug in ("atlas", "sportsbetting", "moneymachine", "pickem", "baseball-bingo",
+                 "content-forge"):
+        assert desks[slug].order_kinds == ("pm-worker", "deploy-director"), slug
+        assert desks[slug].deploy_target == slug
+    assert desks["knowledge"].order_kinds == ("pm-worker", "research-report", "research-deep")
+    assert desks["knowledge"].deploy_target is None
+    # the server itself is ordered through platform kinds, which arrive in milestone 2
+    assert desks["platform"].order_kinds == () and desks["platform"].deploy_target is None
+    assert not [k for d in desks.values() for k in d.order_kinds if orders.is_forbidden_kind(k)]

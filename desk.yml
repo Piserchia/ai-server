@@ -16,6 +16,12 @@
 # `fetch: true` lets the collector `git fetch` that checkout (refs only).
 #
 # `active: true` marks the desks briefed first at launch.
+#
+# `orders:` is what that desk's manager may have built (spec §5.6): `kinds` are
+# skill names a work order may run, `deploy` is what `deploy-director` is told
+# to deploy. No block = the plain worker (`pm-worker`) for a desk with a
+# project. Trading execution, governors, evaluators, managers, `god` and
+# direct deploys can never be listed: the loader refuses the file.
 # A persona changes tone in chat only — never the content of a card.
 
 desks:
@@ -24,6 +30,7 @@ desks:
     active: true
     projects: [atlas]
     primary: atlas
+    orders: {kinds: [pm-worker, deploy-director], deploy: atlas}
     repos:
       - {name: atlas, paths: ["{projects_dir}/atlas", "~/Documents/repos/atlas"], fetch: true}
     skill_prefixes: ["atlas-", "alpha-"]
@@ -47,6 +54,7 @@ desks:
     active: true
     projects: [sportsbetting]
     primary: sportsbetting
+    orders: {kinds: [pm-worker, deploy-director], deploy: sportsbetting}
     repos:
       - {name: sportsbetting, paths: ["{projects_dir}/sportsbetting", "~/Documents/repos/sportsbetting"], fetch: true}
     skill_prefixes: []
@@ -68,6 +76,7 @@ desks:
     active: true
     projects: [moneymachine]
     primary: moneymachine
+    orders: {kinds: [pm-worker, deploy-director], deploy: moneymachine}
     repos:
       - {name: moneymachine, paths: ["{projects_dir}/moneymachine", "~/Documents/repos/moneymachine"], fetch: true}
     skill_prefixes: ["mm-"]
@@ -89,6 +98,7 @@ desks:
     label: Pickem
     projects: [pickem]
     primary: pickem
+    orders: {kinds: [pm-worker, deploy-director], deploy: pickem}
     repos:
       - {name: pickem, paths: ["{projects_dir}/pickem", "~/Documents/repos/pickem"], fetch: true}
     skill_prefixes: ["pickem-"]
@@ -106,6 +116,7 @@ desks:
     label: Baseball Bingo
     projects: [baseball-bingo]
     primary: baseball-bingo
+    orders: {kinds: [pm-worker, deploy-director], deploy: baseball-bingo}
     repos:
       - {name: baseball-bingo, paths: ["{projects_dir}/baseball-bingo"], fetch: true}
     skill_prefixes: []
@@ -123,6 +134,7 @@ desks:
     label: Content Forge
     projects: [content-forge]
     primary: content-forge
+    orders: {kinds: [pm-worker, deploy-director], deploy: content-forge}
     repos:
       # No remote on this repo, so nothing to fetch.
       - {name: content-forge, paths: ["{projects_dir}/content-forge"], fetch: false}
@@ -142,6 +154,7 @@ desks:
     label: Research and Ideas
     projects: [research, research-deep, ideas]
     primary: research
+    orders: {kinds: [pm-worker, research-report, research-deep]}
     repos:
       - {name: research, paths: ["{projects_dir}/research"], fetch: true}
       - {name: research-deep, paths: ["{projects_dir}/research-deep"], fetch: true}
@@ -161,6 +174,7 @@ desks:
     active: true
     projects: []
     primary: null
+    orders: {kinds: []}          # the server is ordered through platform kinds (phase 2, milestone 2)
     repos:
       # `{server_root}` is the live production checkout: the deploy path owns
       # its refs, so the collector only READS it (no fetch). What is deployed
