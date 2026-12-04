@@ -51,6 +51,10 @@ MAX_LIST = 20
 # owner's Approve or Dismiss. Few, so each is read.
 MAX_OPEN_PROPOSALS = 3
 APPROVED_PREFIX = "Approved suggestion: "     # the owner chat line an approval stores
+# The owner asked a manager to go through its open owner actions and sort
+# them: only the owner can do it / a decision / the desk can do it itself.
+RESORT_TRIGGER = "resort"
+RESORT_NOTE = "re-sort your board"
 MAX_LIST_ITEM = 500
 
 SHA_PREFIX = re.compile(r"[0-9a-f]{7,40}")    # what may name one commit

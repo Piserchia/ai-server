@@ -198,3 +198,28 @@ def test_the_manager_knows_how_to_order_work_and_how_to_review_it(pm):
     assert "mode=<intake|respond|standup|review>" in body
     respond = body.split("## Mode: respond")[1].split("## Mode: review")[0]
     assert "open_work_order" in respond and "say what you ordered" in respond.lower()
+
+
+def test_the_manager_knows_when_to_suggest_and_how_to_resort(pm):
+    # plan 2026-12-04 (suggestions), task A5
+    body = " ".join(pm.body.split())
+    assert "## Suggesting work" in pm.body and "## Re-sorting the board" in pm.body
+    suggesting = body.split("## Suggesting work")[1].split("## ")[0]
+    for phrase in (
+        "`kind: proposal`", "this desk can order", "at most three",
+        "never for something only the owner can do", "a decision",
+        "suggestions.turned_down",              # do not raise what the owner said no to
+        "what it touches", "whether it deploys",
+    ):
+        assert phrase.lower() in suggesting.lower(), phrase
+    resort = body.split("## Re-sorting the board")[1].split("## ")[0]
+    for phrase in (
+        '{"why": "resort"}', "only the owner can do it", "a decision", "this desk can do it",
+        "`question`", "replaced by suggestion", "three suggestions are already open",
+        "how many of each",
+    ):
+        assert phrase.lower() in resort.lower(), phrase
+    respond = body.split("## Mode: respond")[1].split("## Mode: review")[0]
+    assert '"Approved suggestion: …"' in respond and "`from_message`" in respond
+    standup = body.split("## Mode: standup")[1].split("## Final message")[0]
+    assert "suggest" in standup.lower()

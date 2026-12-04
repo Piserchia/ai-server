@@ -677,4 +677,4 @@ button.card:hover { border-color: var(--slate); }
 .suggest-plan { margin: 2px 0 0; padding-left: 1.3em; max-width: 70ch; }
 .suggest-plan li { margin: 2px 0; }
 .suggest .row-actions { margin-top: 10px; }
-
+.resort { margin: 10px 0 0; }

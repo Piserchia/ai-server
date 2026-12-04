@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — Suggestions, task A5: managers suggest work and re-sort their boards
+
+**Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A5.
+**Files changed**: `skills/pm/SKILL.md` (sections "Suggesting work" and "Re-sorting the board"; `respond` handles "Approved suggestion: …" and a re-sort; `standup` suggests within the cap), `src/desk/rules.py` (`RESORT_TRIGGER`, `RESORT_NOTE`), `src/desk/actions.py` (`request_resort`), `src/gateway/desk_api.py` (`POST /api/desk/projects/{desk}/manager/resort`), `desk_app/views/project.js` (a quiet "Have <manager> re-sort these" button under Needs you), tests.
+**Why**: every card on the Desk was written when managers could only report, so each read as a chore for the owner. A re-sort makes each open owner action exactly one of: only the owner can do it (kept), a decision (a one-line question), or work the desk can do itself (a suggestion replaces it).
+**Side effects**: a re-sort is an ordinary `respond` wake on the manager's own model with `payload.desk.triggers = [{"why": "resort"}]`; it counts as an owner wake.
+**Gotchas discovered**: none.
+
 ## 2026-12-04 — Suggestions, task A4: suggestions on the Desk
 
 **Agent task**: plan `2026-12-04-project-desk-suggestions-and-live-chat`, task A4.

@@ -1308,3 +1308,27 @@ async def test_the_brief_says_what_the_owner_turned_down_and_why(ledger):
     assert brief["suggestions"]["open"] == []
     assert [(d["title"], d["owner_said"]) for d in brief["suggestions"]["turned_down"]] == [
         (SUGGESTION["title"], "Not until the season ends.")]
+
+
+async def test_a_resort_can_turn_a_chore_into_a_one_line_question_or_a_suggestion(ledger):
+    # The three moves the skill's "Re-sorting the board" asks for, through the
+    # tools a manager really has.
+    ctx = _ctx(ledger)
+    made = await tools.upsert_item(ctx, dict(OWNER_ACTION))
+    card = next(i for i in ledger.items if str(i.id) == made["id"])
+    # 2. a decision: one question, no steps
+    await tools.update_item(ctx, {
+        "id": made["id"], "question": "Rotate the keys now, or after the release?",
+        "steps": [], "why": "Options: now (a short outage) or after Friday. I would wait."})
+    assert card.question.startswith("Rotate the keys now") and not card.steps
+    assert card.status == "open" and card.kind == "owner_action"
+    # 3. the desk can do it: a suggestion replaces the card, and says so
+    other = await tools.upsert_item(ctx, {**OWNER_ACTION, "title": "Redeploy Atlas",
+                                          "source_ref": "ctx:redeploy"})
+    suggestion = await tools.upsert_item(ctx, dict(SUGGESTION))
+    with pytest.raises(ToolRefused, match="evidence"):
+        await tools.update_item(ctx, {"id": other["id"], "status": "done"})
+    await tools.update_item(ctx, {"id": other["id"], "status": "done",
+                                  "evidence": f"replaced by suggestion {suggestion['id']}"})
+    closed = next(i for i in ledger.items if str(i.id) == other["id"])
+    assert closed.status == "done"

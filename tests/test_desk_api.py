@@ -416,3 +416,12 @@ async def test_suggestions_reach_the_home_and_project_pages_and_can_be_answered(
     assert client.get("/api/desk/home").json()["suggests"] == []
     chat = client.get("/api/desk/projects/atlas").json()["messages"]
     assert "Approved suggestion: Redeploy Atlas" in [m["body"] for m in chat]
+
+
+async def test_resort_route(client, ledger):
+    await _seed(ledger)
+    ok = client.post("/api/desk/projects/atlas/manager/resort", json={})
+    assert ok.status_code == 200 and ok.json()["manager"] == "Ledger" and ok.json()["job_id"]
+    busy = client.post("/api/desk/projects/atlas/manager/resort", json={})
+    assert busy.status_code == 400 and "already working" in busy.json()["detail"]
+    assert client.post("/api/desk/projects/nope/manager/resort", json={}).status_code == 404

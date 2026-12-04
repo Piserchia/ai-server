@@ -729,3 +729,27 @@ async def test_only_approve_and_dismiss_exist_for_a_suggestion(desk):
         with pytest.raises(ActionRefused):
             await actions.item_action(str(card.id), action, answer="x")
     assert card.status == "open"
+
+
+# ── suggestion cards, task A5: the owner asks a manager to re-sort its board ──
+
+
+async def test_a_resort_wakes_the_manager_on_its_own_model_with_the_reason(desk):
+    job = await actions.request_resort("atlas")
+    assert job.kind == "pm" and job.payload["desk"]["mode"] == "respond"
+    assert job.payload["desk"]["triggers"] == [{"why": "resort"}]      # shown by desk_brief
+    assert "model" not in job.payload                  # judgement work: not the standup model
+    assert job.description == "desk=atlas mode=respond — re-sort your board"
+    assert [e.event for e in desk.events if e.event == "resort_requested"] == ["resort_requested"]
+
+
+async def test_a_resort_is_refused_while_the_manager_is_busy_or_paused(desk):
+    await actions.request_resort("atlas")
+    with pytest.raises(ActionRefused, match="already working"):
+        await actions.request_resort("atlas")
+    manager = await desk.current_manager("platform")
+    manager.status = "paused"
+    with pytest.raises(ActionRefused, match="paused"):
+        await actions.request_resort("platform")
+    with pytest.raises(actions.NotFound):
+        await actions.request_resort("no-such-desk")

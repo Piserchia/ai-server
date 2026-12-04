@@ -267,6 +267,18 @@ async def intake(desk_id: str) -> dict:
     return {"job_id": str(job.id), "manager": manager.name if manager else None}
 
 
+@router.post("/api/desk/projects/{desk_id}/manager/resort", dependencies=_WRITE)
+@_guard
+async def resort(desk_id: str) -> dict:
+    """The owner asks this desk's manager to re-sort its open cards into "only
+    you", "decide" and "I can do this"."""
+    job = await actions.request_resort(desk_id)
+    manager = await store.current_manager(desk_id)
+    if job is None:
+        raise ActionRefused("The manager could not be woken.")
+    return {"job_id": str(job.id), "manager": manager.name if manager else None}
+
+
 @router.post("/api/desk/items/{item_id}/actions", dependencies=_WRITE)
 @_guard
 async def item_action(item_id: str, req: ActionIn) -> dict:

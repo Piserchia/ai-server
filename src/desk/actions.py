@@ -494,6 +494,29 @@ async def request_intake(desk_id: str) -> Job | None:
     return await enqueue_pm(desk_id, "intake", source="owner")
 
 
+async def request_resort(desk_id: str) -> Job | None:
+    """The owner asks the desk's manager to go through its open owner actions
+    and sort each into: only the owner can do it (kept, with exact steps), a
+    decision (made a one-line question), or work the desk can do itself (a
+    suggestion replaces it). An ordinary `respond` wake on the manager's own
+    model, with the reason in `payload.desk.triggers` where `desk_brief`
+    shows it."""
+    _require_enabled()
+    _desk(desk_id)
+    manager = await store.current_manager(desk_id)
+    if manager is None:
+        raise ActionRefused("This desk has no manager yet.")
+    if manager.status != "active":
+        raise ActionRefused(f"{manager.name} is paused.")
+    if await store.pm_jobs_in_flight(desk_id):
+        raise ActionRefused(f"{manager.name} is already working — wait for that to finish.")
+    job = await enqueue_pm(desk_id, "respond", source="owner", note=rules.RESORT_NOTE,
+                           triggers=[{"why": rules.RESORT_TRIGGER}])
+    if job is not None:
+        await store.log_event(desk_id, "owner", "resort_requested", job_id=job.id)
+    return job
+
+
 # ── Hiring and seeding (first tick) ─────────────────────────────────────────
 
 

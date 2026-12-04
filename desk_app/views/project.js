@@ -98,6 +98,19 @@ export function mount(root, params, ctx) {
 
   // ── needs you / board / activity ──────────────────────────────────────────
 
+  // "Re-sort": the manager goes through the cards under Needs you and turns
+  // each into a step only you can take, a one-line decision, or a suggestion.
+  function resortControl(pm) {
+    if (!pm || pm.status !== "active" || !pm.briefed || !last.needs_you.length) return null;
+    const go = el("button", { class: "btn btn-quiet btn-small", type: "button" },
+      `Have ${pm.name} re-sort these`);
+    go.addEventListener("click", () => act(go, async () => {
+      await post(`/api/desk/projects/${desk}/manager/resort`);
+      ctx.refreshNow();
+    }, `${pm.name} is sorting the cards`));
+    return go;
+  }
+
   function drawSuggests(force) {
     const cards = last.suggests || [];
     if (!force && (isEditing(suggests) || !changed("suggests", cards))) return;
@@ -109,7 +122,8 @@ export function mount(root, params, ctx) {
   }
 
   function drawNeeds(force) {
-    const data = { cards: last.needs_you, snoozed: last.snoozed_count };
+    const data = { cards: last.needs_you, snoozed: last.snoozed_count, busy: last.pm_busy,
+      pm: last.pm && last.pm.status };
     if (!force && (isEditing(needs) || !changed("needs", data))) return;
     const count = last.needs_you.length;
     needs.className = `project-needs${count ? " tray-hot" : ""}`;
@@ -118,6 +132,7 @@ export function mount(root, params, ctx) {
       count ? el("h2", { class: "needs-title" },
         `${count} ${plural(count, "thing needs", "things need")} you here`) : null,
       count ? needsYouList(last.needs_you, state, cardCtx, false) : null,
+      count && !last.pm_busy ? el("p", { class: "resort" }, resortControl(last.pm)) : null,
       last.snoozed_count ? el("p", { class: "fine" },
         `${last.snoozed_count} snoozed ${plural(last.snoozed_count, "item is", "items are")} hidden.`)
         : null);
