@@ -51,3 +51,17 @@ cd "$ATLAS/value"
 The manifest gates for swing and value use `when_paths: ["swing/", "tradingcore/"]`
 and `["value/", "tradingcore/"]` — so this fix is needed whenever tradingcore
 itself changes too.
+- 2026-12-04: the momentum gate (`momentum/tests`) REWRITES committed
+  artifacts under `momentum/evaluation/runs/H013..H015/*.json` (the H014/H015
+  probe tests regenerate their evidence files with the current HEAD and
+  workspace paths). After a redeploy the runtime clone shows five `M` files;
+  that is test residue, not a runtime write-back — `git -C "$ATLAS" checkout
+  -- momentum/evaluation/runs` restores the committed artifacts and keeps the
+  next ff-only pull clean. Do not commit them anywhere.
+- 2026-12-04: `tests/test_criteria_gate.py::test_real_ledger_has_no_criteria_violations`
+  was red on atlas master from 2026-10-16 (card E-0057 spelled its §2a
+  declaration as a heading) to 2026-12-04 (atlas `fa98705`), so every
+  redeploy in that window stopped at the momentum gate — on top of the
+  runtime clone's two write-back commits (parked on
+  `backup-20261204-runtime-writeback`, reset to merge-base 9b29824 on owner
+  instruction). Job `8a7bb431` then shipped 9b29824..fa98705 clean.
