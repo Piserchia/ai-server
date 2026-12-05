@@ -2997,6 +2997,29 @@ layer (caffeinate wrapper or runner-owned healthcheck tick) would
 zero out this class of false positive even when the live-probe
 gate is still blocked.
 
+2026-12-05 ~15:17Z (fleet fire — six twin diagnoses enqueued at
+10:17:46 EST within 40ms of each other: `content-forge` 41b678c7
+[completed], `sportsbetting` f200c547, `pickem` 8577fb2b,
+`baseball-bingo` 1e708cc4, `atlas` 3aaa912c, `moneymachine`
+a3a5759f). Every registered non-static project fired — the
+"whichever projects happen to be registered" framing from the 84th
+entry taken to its limit. sportsbetting probed healthy at diagnosis
+time: `/healthz` 200 (`age_hours=0.08`, `status=ok`), `/api/games/today`
+200, web pid 1158 + scheduler pid 1149 both up 14m44s steady.
+`last_healthy_at` for all six refreshed to 10:27:43 EST (~3 min old)
+before this ran. `healthcheck-all.out.log` gap 2026-12-05T04:41:38Z
+→ 2026-12-05T15:22:19Z (10h40m / ~128 missed 5-min ticks) — overnight
+laptop sleep, the canonical throttle. Timer self-resumed at 15:22:19Z
+and ticked again at 15:27:23Z + 15:27:44Z before this diagnose
+started. No inline kickstart needed. Eighty-sixth recurrence — first
+fleet-wide batch observed; strongly reinforces both the live-probe
+gate (zeroes per-project waste) AND the launchd cadence guarantee
+(prevents the batch in the first place) prescribed by entries 84-85.
+Still NOT re-dispatching a `server-patch` for `events.py` — the
+workspace-push meta-bug per the 51st entry remains the blocker.
+The five sibling diagnoses still queued will reproduce this exact
+finding; owner may want to cancel the queued batch to save spend.)
+
 ## Symptom: `atlas-daily-brief` fails with `error_max_turns: Reached maximum number of turns (14)` after `atlas-dash packet` errors
 
 ### Diagnostic
