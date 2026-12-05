@@ -2,6 +2,21 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — `props-quant-review`: the props promotion path's independent read-only validator
+
+**Agent task**: sportsbetting promotion-path plan (`docs/superpowers/plans/2026-12-04-promotion-path.md` in the sportsbetting repo), Task 7: the ai-server half, per spec §7.11.
+**Files changed**:
+- `skills/props-quant-review/SKILL.md` (new) — Opus 5 / high, `acceptEdits`, Read/Glob/Grep only, isolation `none`, 40 turns, worker / delivery / read-only, tags `[sportsbetting, review]`, no schedule row. Parses `props-quant-review candidate=<id>` or `props-quant-review monthly=<YYYY-MM>` from the job description, reads `index.json` and only the files it lists under `volumes/sportsbetting/promotions/<id>/evidence/` (monthly: `.../monthly-<YYYY-MM>/evidence/`), and ends its final message with one fenced json verdict as the last thing in it.
+- `tests/test_props_quant_review_skill.py` (new, 3) — the contract test: the frontmatter, and the two description forms, both verdict schemas, both pack paths and both worked examples (fences included) verbatim in the body; no write tool, no dispatch tag, no `enqueue_job`.
+- `.context/SKILLS_REGISTRY.md` — row after `pickem-chart-check`.
+- `.context/org/divisions/delivery/CHARTER.md` — roster row and a Standards sentence naming it the props project's reviewer.
+
+**Why**: the project triggers the review through the gateway job API and parses the verdict from `job.result.summary` (every text block joined), so the description grammar, the pack paths, the schemas and the final-message shape are a two-repo contract. The plan's "Shared contract" section is the single source of the exact text; this repo's test pins its side, the project's verdict parser and fixture pin the other.
+
+**Side effects**: none on code. The skill is inert until the project sends `kind: props-quant-review`; a job of that kind before this deploy fails as an ordinary miss (plan ruling J: deploy this first). Changing any pinned string here breaks the project's parser unless both repos change together.
+
+**Gotchas discovered**: `test_body_states_the_two_repo_contract_verbatim` matches on the raw body, so a pinned phrase (for example "does not apply to you") must not wrap across a line break.
+
 ## 2026-10-29 — E2: `DEFAULT_REQUIRED_TOOLS`; `AskUserQuestion` leaves the default tool list
 
 **Agent task**: Observability Phase 1 Tier B E2 (recut plan; design of record P0 plan Task 10).
