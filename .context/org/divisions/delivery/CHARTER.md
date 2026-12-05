@@ -35,6 +35,7 @@ project, and keep hosted projects healthy across their lifecycle
 | `pickem-analysis` | worker | content | Write one player's ~300-word pick'em analysis on demand and POST it back to the site's internal callback (visitor-triggered, not scheduled) |
 | `pickem-chart` | worker | content | Turn one visitor's plain-language chart request into a sandboxed SQL query + chart spec, verified by `pickem-chart-check`, then POST it back (visitor-triggered, not scheduled) |
 | `pickem-chart-check` | worker | read-only | Tool-less subagent: grades `pickem-chart`'s SQL + spec against the glossary and the player's stat totals; never dispatched as a job of its own |
+| `props-quant-review` | worker | read-only | Independent validator of one props promotion candidate or month: reads its evidence pack, returns approve/veto (or ok/concern/recommend_revert) in its final message; can only block (project-triggered, not scheduled) |
 
 ## Standards
 
@@ -50,6 +51,9 @@ project, and keep hosted projects healthy across their lifecycle
   dashboard's four: one keeps its data fresh, one serves its visitor-triggered
   AI panel, and the chart pair builds+checks visitor-triggered charts. All are
   report-or-post only — none may edit the project.
+- `props-quant-review` is the props (sportsbetting) project's reviewer: the
+  project's promotion path queues it to judge a serving change or a month, and
+  its verdict can only block a change, never make one.
 - "and deploy" is a real subtask (`project-redeploy`), not implied.
 - Every project carries a valid `delivery` contract (lint-enforced).
 - "Done" means evidence-checked by `_evaluate`, not claimed.
