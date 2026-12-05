@@ -370,3 +370,8 @@ multiple callers can share them.
 - Frontmatter parsing is tolerant: missing frontmatter, malformed YAML, or
   missing fields all fall through to defaults rather than raising. This keeps
   the system running even when a skill author writes an imperfect SKILL.md.
+
+## 2026-12-05 — props-quant-review: veto on a failing clause
+
+- Added the veto rule "any gate clause fails in either report" (code-review LGTM note before merge).
+- Gotchas discovered: none

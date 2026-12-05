@@ -69,6 +69,8 @@ Check each of these:
 
 Veto when any of these holds:
 
+- any gate clause fails in either report (a real candidate needs every clause
+  to pass; a failing clause means the pack does not support the change);
 - a clause passes by less than its run-to-run noise (its own interval, or
   the change between the two reports);
 - one slate carries the result;
