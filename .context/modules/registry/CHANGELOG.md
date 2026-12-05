@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-04 — `props-quant-review`: no runner marker line after the verdict; all three drill markers
+
+**Agent task**: sportsbetting promotion-path final-review fix wave (I3 and minor 4; the controller's Task 7 drill-marker ruling of 2026-12-04 21:12).
+**Files changed**:
+- `skills/props-quant-review/SKILL.md` — "Final message" and Gotchas now say to write no `TASK_COMPLETE:`, `TASK_QUESTION:` or other marker line (the runner's task-events paragraph in `src/runner/session.py` does not apply) and that the json block is the last thing written. A drill is recognised by any of its three markers (a `drill-` id, `candidate.json` `"change_kind": "drill"`, `index.json` `"drill": true`), and its first line starts `DRILL (nothing will change): `.
+- `tests/test_props_quant_review_skill.py` (+2) — pins the no-marker sentence in "Final message" and Gotchas, and the three drill markers plus the DRILL first line.
+
+**Why**: the runner tells every non-chat session to put `TASK_COMPLETE:` in its FINAL message; the project's parser (ruling C) refuses a json block that is not the last content, so a reviewer obeying the runner would be "no verdict" on every attempt (two sessions per candidate, then `review_failed`): the path would never promote while looking healthy. The drill text named a field the pack does not carry as the only marker.
+
+**Side effects**: none on code; the two-repo contract strings are unchanged. Confirm the no-marker ending on the post-deploy drill.
+
 ## 2026-12-04 — `props-quant-review`: the props promotion path's independent read-only validator
 
 **Agent task**: sportsbetting promotion-path plan (`docs/superpowers/plans/2026-12-04-promotion-path.md` in the sportsbetting repo), Task 7: the ai-server half, per spec §7.11.

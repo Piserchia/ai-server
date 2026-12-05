@@ -63,6 +63,39 @@ def test_body_states_the_two_repo_contract_verbatim(cfg):
     assert "## Gotchas" in cfg.body and "does not apply to you" in cfg.body   # ruling H
 
 
+# Final review I3: the runner's "Task events" paragraph (src/runner/session.py) asks every
+# non-chat session to end with TASK_COMPLETE; a line after the fence is no verdict (ruling C).
+NO_MARKER = ("Write no `TASK_COMPLETE:`, `TASK_QUESTION:` or any other marker line: the\n"
+             "runner's task-events paragraph does not apply to you. The json block is the\n"
+             "last thing you write.")
+# Task 7 ruling (2026-12-04 21:12): any of the three drill markers; a DRILL first line.
+DRILL_MARKERS = ("`drill-`", '`"change_kind": "drill"`', '`index.json` has `"drill": true`')
+DRILL_FIRST_LINE = "`DRILL (nothing will change): `"
+
+
+def _section(body: str, heading: str) -> str:
+    start = body.index(heading)
+    end = body.find("\n## ", start + len(heading))
+    return body[start:end if end != -1 else len(body)]
+
+
+def test_final_message_forbids_runner_markers(cfg):
+    final = _section(cfg.body, "## Final message")
+    assert NO_MARKER in final
+    gotchas = _section(cfg.body, "## Gotchas")
+    for text in ("`TASK_COMPLETE:`", "`TASK_QUESTION:`", "The json block is the\n  last thing you write."):
+        assert text in gotchas, text
+
+
+def test_drill_markers_and_first_line(cfg):
+    veto = _section(cfg.body, "## Veto rules")
+    for text in DRILL_MARKERS + (DRILL_FIRST_LINE,):
+        assert text in veto, text
+    assert "`candidate.json` `drill: true`" not in cfg.body
+    gotchas = _section(cfg.body, "## Gotchas")
+    assert "`DRILL (nothing will change): `" in gotchas and '`"change_kind": "drill"`' in gotchas
+
+
 def test_no_write_or_dispatch_path(cfg):
     assert not {"Bash", "Write", "Edit"} & set(cfg.required_tools)
     assert "needs-dispatch-mcp" not in cfg.tags and "enqueue_job" not in cfg.body

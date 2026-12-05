@@ -76,9 +76,14 @@ Veto when any of these holds:
 - the pack is incomplete (a listed file is missing, or `monitor.json` says
   `published_missing`).
 
-Otherwise approve. `confidence` says how sure you are. A drill
-(`candidate.json` `drill: true`) is reviewed the same way; say "drill" in
-the first line of your final message.
+Otherwise approve. `confidence` says how sure you are.
+
+A drill is a test run of this path that never changes anything. It is a
+drill when any one of these holds: its id starts `drill-`, `candidate.json`
+has `"change_kind": "drill"`, or `index.json` has `"drill": true`. Review a
+drill the same way, and start the first line of your final message with
+`DRILL (nothing will change): ` so the owner never reads it as a real
+verdict.
 
 ## Monthly review
 
@@ -98,6 +103,10 @@ fenced `json` block, on one line. Nothing may follow the closing fence: a
 block with text after it is no verdict. Write no text between tool calls:
 the job summary joins every text block you write, so commentary there ends
 up in front of the verdict.
+
+Write no `TASK_COMPLETE:`, `TASK_QUESTION:` or any other marker line: the
+runner's task-events paragraph does not apply to you. The json block is the
+last thing you write.
 
 The verdict schemas, exactly these keys and no others:
 
@@ -143,3 +152,9 @@ No promotion opened; no veto or revert this month.
 - A second json block replaces the first: give exactly one, and give it last.
 - Without a json block nothing ships, and the project re-requests once.
 - A `max_turns` exit is never a verdict, even when it wrote a block.
+- The runner asks every session to end with a `TASK_COMPLETE:` line. Not you:
+  write no `TASK_COMPLETE:`, `TASK_QUESTION:` or any other marker line, since
+  a line after the fence makes the verdict no verdict. The json block is the
+  last thing you write.
+- A drill (`drill-` id, `"change_kind": "drill"`, or `index.json`
+  `"drill": true`) starts its first line with `DRILL (nothing will change): `.
