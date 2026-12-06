@@ -310,3 +310,64 @@
   correctly refuses to touch code in a blocked week produces its entire output
   as prose in a job row; if the governor does not read it and file it, it is
   gone.
+- **A catch-up sweep can fire into a still-dead credential and burn its budget
+  minutes before auth returns — diff the sweep timestamp against the day's FIRST
+  successful job before charging anyone.** G-0014: the 11-30 sweep fired at
+  `14:48:09` (identical `last_run_at` on all four value schedules) and the first
+  `completed` job that day was `15:07` — a ~19-minute miss that killed 35 of 43
+  jobs `auth_expired`, including all four value slots, and left week `2026-11-29`
+  permanently ungraded. Nothing re-dispatches a failed scheduled job and
+  `auth_expired` is (correctly) in `NO_ESCALATE_REASONS`, so the slot is simply
+  gone. Query: `select to_char(created_at,'HH24:MI'), kind, status,
+  terminal_reason from jobs where created_at::date='<day>' order by created_at`.
+  This is now the 2nd occurrence; the 11-07→11-16 outage produced the first and
+  it was mis-read as a counting quirk.
+- **Do not file a monitoring finding against a monitor that fired.** Before
+  blaming instrumentation for a long outage, read
+  `volumes/logs/credential-canary.log`. For the 11-23→11-30 lapse the canary
+  alerted on four consecutive days (`rc=2` → `ALERT sent via notify`); the
+  duration was an owner-response gap, not a detection gap. Naming that
+  distinction is the difference between a true finding and a slander on working
+  machinery. (Its `rc=2` text reads `sdk failed to run: ... error result:
+  success`, which is confusing but not wrong.)
+- **`max_turns` + `completed` does NOT always destroy the cycle — the GOTCHAS
+  warning runs both ways, so VERIFY before reporting loss.** G-0014's research
+  job `6ed3b894` hit the cap at 81 turns/$7.90 and still landed everything:
+  `ad5cccb` on `master`, `git log origin/master..master` and its reverse both
+  empty, `trials.jsonl` at 10 lines with `T-0010`, suite 148→174. Check the
+  commit AND the artifact's own counter before writing that a capped job
+  produced nothing — the inverse error (reporting loss that did not happen) is
+  as damaging as missing loss that did.
+- **The turn cap silently SELECTS the research agenda, and that is the finding
+  the cap's survivors hide.** The 12-01 card survived only by choosing an axis
+  with no network, no DB and no EDGAR warm-up (316,008 in-process evaluations in
+  0.67 s) after two slots produced nothing. A clean cycle on a cheap axis is not
+  evidence the mechanism is safe; say so, or the remedy stops looking urgent.
+- **A sibling lane's artifact can CORRECT a predecessor governor's mechanism
+  while confirming its conclusion — and the correction can invert the owner's
+  fix ORDER.** C-0009 proved G-0013 §2.3's conclusion right and its derivation
+  wrong (`theses.py:125` sizes from `cfg["thesis"]["slug_pct"]` and never reads
+  the card's `params["slug_pct"]`, so a card declaring `slug_pct: 100.0` is
+  gated at 5%). More valuable: its arms measured that the *cheapest* filed fix
+  (owner states a portfolio value) arms 3 of 5 FAIL sites but all three on the
+  unconstructible `msp` sleeve ⇒ **zero** net binding gates, while populating
+  `sector_exposure` takes the emitting sleeve 0 → 22,464 FAILs. Read the
+  research lane's `measurement.json` before restating a blockage — the ranked
+  unblock is the one genuinely actionable thing this seat can hand the owner,
+  and it is not derivable by reading code alone.
+- **Grade the ladder's vocabulary too: "slot lost to infrastructure" is a state
+  it cannot name.** Week `2026-11-29` scores identically to a graded zero-output
+  week, i.e. it does not score at all. That is now the 5th state the
+  deterministic ladder conflates (awaiting-owner-action,
+  structurally-unbuildable, buildable-and-untrustworthy, zero-output,
+  slot-lost). Report it; never invent a bar to compensate.
+- **The secrets grep WILL hit your own prose.** A grade naming
+  `TRADIER_SANDBOX_TOKEN` (the variable's *name*) or a `tokens=0` liveness
+  figure trips `grep -iE 'api[_-]?key|token|secret|password'`. Read the hits
+  rather than aborting the commit — and rather than waving them through.
+- **The two-commit §8 shape works; it is now 2 weeks clean after 3 forward-stamp
+  instances in 9 weeks.** Recipe that holds every rule at once: `date -u` the
+  header BEFORE the body → commit grade + DR → append a §8 of verified-state-only
+  (commit hash, push state, row id, key read-back, gates) → commit that. The
+  predecessor-correction rule is then never engaged against yourself, and the
+  header<commit direction is guaranteed conservative.
