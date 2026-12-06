@@ -126,6 +126,50 @@
   4 DEFERRED findings is CONSISTENT on a weekend, not a monitor failure: the
   24h counter reads the deferral stream (last firing Friday) while the
   findings read last-deferral-ever. Don't file it.
+- G-0008: the deferral stream's JSON is written by `json.dumps`, so the field
+  is `"ts": "` **WITH A SPACE**. `grep -c '"ts":"'` returns **0** on a file
+  with 76 events — a textbook false zero, and the one the 529 guard exists to
+  catch. Parse with `json.loads` per line, never a packed-colon grep.
+- G-0008: **529-as-completed happened again, fleet-wide, and this is now a
+  measured class not a legend.** The 2026-11-23..30 subscription-login lapse
+  wrote **105 jobs** as `status='completed'`, `terminal_reason='error'`.
+  Trace it through `src/runner/schedule_adherence.py`: `_TERMINAL` *includes*
+  `completed`, and the streak loop breaks on the first non-`failed` terminal
+  row ⇒ `FAILURE_STREAK` cannot fire; a job row exists for every slot ⇒ `DARK`
+  cannot fire; the rows are terminal and minutes old ⇒ `STUCK` cannot fire.
+  Every branch falls through to `"ok"`, so the watchdog printed
+  `OK 44 schedules` on each of the four days the server completed **zero**
+  jobs. Corollaries for any governor: (a) **never grade liveness from
+  `status` alone — always pair it with `terminal_reason`**; (b) `grep -c
+  'FINDING DARK' volumes/logs/schedule-monitor.log` = **0 in 72 runs since
+  2026-09-01**, so a quiet monitor log is not evidence of health; (c) a
+  data-repair commit that rewrites `jobs` does NOT fix the detector — check
+  whether `_TERMINAL`/the branch conditions changed before believing a
+  recurrence would be caught.
+- G-0008: a retroactive `jobs` rewrite makes the past **unreplayable**, and
+  replay will silently lie in the *healthy* direction. Replaying the unchanged
+  detector over post-rewrite rows yielded 9 `FAILURE_STREAK` (as-of Nov 26)
+  and 27 `DARK` (as-of Nov 30) that the live runs provably never emitted.
+  Always validate a replay harness by reproducing the **most recent live run**
+  exactly before trusting any historical as-of result. The only surviving
+  record of the original status was the **per-job**
+  `volumes/audit_log/<job_id>.jsonl` (`job_completed` + a `note` describing the
+  reclassification) — that file, not `jobs`, is the forensic source of truth.
+- G-0008: `credential_canary` is the one control that caught the auth lapse
+  (critical, 4/4 days, all `sent`) **because it exercises the credential
+  instead of reading job status**. Credit it explicitly, and note the general
+  lesson: status-derived monitors share a single point of failure with the
+  thing they monitor; behavioural probes don't.
+- G-0008: host death ⇒ **total** alert silence. Notices of any kind between
+  2026-11-26 12:00 ET and 2026-11-30 14:45 ET = **0**, because every alerter
+  (watchdog, canary, R18, notify outbox) is on the host. When grading a dark
+  window, always run the `notifications` zero-count for the window — "0 notices"
+  is the cleanest single proof that DR-0013's off-host deadman is required, and
+  it converts the recommendation from argument to measurement.
+- G-0008: `last reboot` with **no paired shutdown** + **zero `pmset -g log`
+  entries for the gap days** = unclean host death. Note that `pmset`'s log is
+  itself truncated at the boot (earliest entry = boot time), so "no entries"
+  is expected and is the *positive* signal, not a failed pull.
 - A clean `git status` in the shared clone is worth a sentence when a prior
   grade reported dirt: G-0006's untracked `AGENTS.md`/`.agents/`/`.codex/`
   were tracked by commit `a89688d` (2026-11-21, a pm-edge Codex-mirror

@@ -160,3 +160,47 @@
 
 **Gotchas discovered**: The ten above, all in GOTCHAS.md and mirrored to
   `integrations/ai-server/skills/atlas-trader-evaluate/GOTCHAS.md`.
+
+## 2026-12-06 — T-0060 grade: nine new gotchas, headlined by the gate flipping on an unfinished intraday bar
+
+**Agent task**: `atlas-trader-evaluate` for job 7f8124f0 — weekly governor, two-week
+  window 2026-11-23 → 2026-12-04 (the governor was dark Sunday 11-29).
+**Files changed**:
+- `skills/atlas-trader-evaluate/GOTCHAS.md` — nine entries: (1) a gate computed
+  from an intraday-fetched daily bar reads an UNFINISHED bar, so its ±1%
+  hysteresis band damps nothing — reproduce every recorded `gate_flipped` against
+  the official close; (2) when your reproduction disagrees with the run row, the
+  disagreement IS the finding — find the mechanism and verify the code's input from
+  two independent sources; (3) a snapshot-vs-live reconcile needs a netting window
+  that STARTS AT THE SNAPSHOT, not a fixed lookback (plus `pending_new` being
+  invisible to `open_recorded_orders`); (4) a latent data defect becomes
+  load-bearing the first time the system does the thing it was never exercised on —
+  on a week of FIRSTS, go looking; (5) a per-run order cap is a ROTATION
+  constraint — count the intents a full allocation change needs; (6) a defect that
+  makes money is still a defect — quantify the counterfactual and label the gain
+  **luck**; (7) the credential canary detects but does not actuate — lead with the
+  detection-to-response latency; (8) `terminal_reason='auth_expired'` is the new
+  honest signal and does NOT escalate, superseding part of the 2026-11-01
+  silent-success entry; (9) how T-0002's kill-criterion counter actually resolved,
+  and to seal the incident as its own ledger id.
+- `integrations/ai-server/skills/atlas-trader-evaluate/GOTCHAS.md` (atlas repo) —
+  re-synced byte-identical in the SAME commit as the ledger entry (af584a1), per
+  the 2026-11-22 discipline note.
+
+**Why**: this was the week T-0002's sealed kill criterion fired (observable (a)
+  0/60/0/60 = four consecutive weeks < 80%, plus observable (b) missing by 40×),
+  and the week the vertical's first realised whipsaw and first `reconcile_break`
+  both turned out to be artifacts rather than signal. Entries 1-3 exist so a
+  successor governor does not treat the recorded `gate_flipped=True` or the active
+  halt as real; entries 5-6 exist so nobody reads the headline +4.78% as the gate
+  working. Entry 8 corrects a predicate a successor would otherwise still trust.
+
+**Side effects**: None to the skill body (frozen-evaluator boundary held). Outside
+  the skill: the mandated `trader.strategy_state` demotion (`validated →
+  candidate`, §4 rule 3) and three ledger entries — T-0060 GRADE (FAIL), T-0061
+  INCIDENT (sealing the kill criterion), T-0062 DECISION-REQUEST (the frozen book
+  self-thaws ~2026-12-09 and re-buys on the artifact). No config, kernel, limit or
+  executor change; nothing deployed.
+
+**Gotchas discovered**: The nine above, in GOTCHAS.md and mirrored to the atlas
+  copy in commit af584a1.

@@ -569,3 +569,76 @@ rewrite old entries.
   the second week running — `diff` is now cheap and usually clean, so keep running
   it, but the real discipline is re-syncing the atlas copy in the SAME commit as
   the ledger entry right after you append here, before the push.
+- 2026-12-06: a gate computed from a daily bar FETCHED INTRADAY is computed from an
+  UNFINISHED bar. `signals.py:51` takes `closes[-1][1]` as `price`, and the executor
+  fetches at 17:30Z — 2.5h before the NYSE close — so the "month-end close" driving
+  the SMA gate is whatever the tape happened to print at 17:30. T-0060's whole
+  round trip (sell 116 SPY 12-01, re-buy 104 SPY 12-03) came from 12-03's 17:30:48Z
+  round-lot print 739.74 clearing the upper band 739.4745 by **+3.59 bp**; the
+  OFFICIAL close 728.16 was 11.31 points INSIDE the band, i.e. on the close
+  convention the gate never flips risk_on anywhere in the window. ALWAYS reproduce
+  a recorded `gate_flipped=True` against the official closes before accepting it as
+  signal — and note that this defeats the config's only named whipsaw control: a
+  ±1% hysteresis band damps nothing when the sample feeding it is noise.
+- 2026-12-06: when you reproduce a gate and your arithmetic disagrees with the
+  recorded run row, do NOT assume your arithmetic is wrong — that disagreement IS
+  the finding. T-0060's headline (F39) exists only because the close-convention
+  computation said HOLD-prior while `runs.details` said `risk_on gate_flipped=True`.
+  Resolve such a conflict by finding the mechanism (which input did the code
+  actually read, and when), then verify the code's input from two independent
+  sources (tape round-lot print 739.74 and the broker position mark 739.63 agreed).
+- 2026-12-06: `_reconcile`'s drift excuse (`executor.py:_drift_explained`) nets
+  closed orders over a FIXED `now() − 7 days` lookback against a snapshot that is
+  one session old, so it double-counts any fill already reflected in the snapshot.
+  T-0060's first-ever `reconcile_break` is a pure FALSE POSITIVE: the 7-day net is
+  −116 + 104 = −12 ⇒ 1 − 12 = −11 ≠ 105, while netting only orders submitted AFTER
+  the snapshot instant reproduces 1 + 104 = **105** and 195 − 98 = **97** to the
+  share. General rule: a snapshot-vs-live comparison needs a netting window that
+  STARTS AT THE SNAPSHOT, never a fixed lookback. Two faults compounded here — all
+  30 orders were stranded in `pending_new`, which `open_recorded_orders` cannot see
+  (it filters `status IN ('new','accepted','partially_filled')`), so the cheap
+  excuse path was unavailable too.
+- 2026-12-06: a latent data defect becomes load-bearing the first time the system
+  does the thing it was never exercised on. The `pending_new` gap sat harmless for
+  months of no-trade sessions and only mattered the week a full rotation ran. When
+  grading a week with a FIRST (first flip, first rotation, first break), expect the
+  novelty to have surfaced a dormant bug, and go looking for it.
+- 2026-12-06: `max_orders_per_run: 10` is a ROTATION constraint, not a throttle. A
+  full SPY→SGOV allocation change needed 19 intents; 10 were accepted and 9 SGOV
+  buys were rejected "max orders per run reached", and because `risk.py` simulates
+  SELLS FIRST the liquidation always completes while re-investment starves. The
+  book landed at **79.01% raw cash** instead of the SGOV floor, forgoing $24.28
+  (~2.5 bp) of yield — and that single mechanism fully explains T-0002 observable
+  (b)'s 79.78-point miss. Before trusting any per-run cap, COUNT the intents a
+  complete allocation change requires.
+- 2026-12-06: a defect that makes money is still a defect. T-0060's realised
+  whipsaw cost $129.62 (13.39 bp), but had T-0054's F34 not blocked the 11-20
+  de-risk the same artifact would have cost **−$4,491.21 (−492 bp)** — so the
+  defects SAVED ~4.9% this window. Quantify the counterfactual and label the gain
+  **luck**, in the ledger, in those words, so no later session reads the headline
+  +4.78% as vindication of the gate.
+- 2026-12-06: the credential canary DETECTS but does not ACTUATE. On 11-23/24/25/26
+  it fired rc=2 + ALERT, the first at 11:50:04Z — **37 minutes before** that day's
+  paper run — and eight days of dead vertical followed anyway. An alert with no
+  actuator buys nothing; lead the grade with the latency between first detection
+  and first human/automated response, not with the detection itself.
+- 2026-12-06: `jobs.terminal_reason='auth_expired'` is the new honest failure signal
+  (the 2026-11-30 change writes `failed`/`auth_expired` instead of the old
+  silent-success no-op), and T-0040's predicate now returns ZERO hits in 18 days —
+  that class is FIXED. But `auth_expired` ∈ `NO_ESCALATE_REASONS`, so the record
+  became honest and the alarm vanished in the same change: 104 jobs died quietly
+  fleet-wide. This SUPERSEDES part of the 2026-11-01 silent-success entry — keep
+  checking the no-op predicate (cheap, proves the fix holds) but build liveness on
+  `status`+`completed_at`+`terminal_reason` counts, and treat a cluster of
+  non-escalating terminal reasons as a finding in its own right.
+- 2026-12-06: T-0002's kill criterion FIRED (first time). Record how the counter
+  resolved so no future session has to re-derive it: observable (a) ran 11-09 0%,
+  11-16 60%, 11-23 0%, 11-30 60% = **4 consecutive weeks < 80%**, exactly as
+  T-0054 projected one week earlier. Second independent leg: observable (b) missed
+  by 40×. The leg that did NOT fire was the kernel one — no limit was breached, and
+  the execution plumbing (observable (c)) PASSED for the first time ever (slippage
+  −0.00/+1.00/+0.50/−1.32 bp against a 40 bp bar across 48 fills). When the card
+  says "an incident entry sealed", seal it as its own ledger id (T-0061) rather
+  than folding it into the GRADE entry — and state the mechanical effect honestly:
+  NONE, because T-0054's F35 (stage is write-through only; the executor hardcodes
+  `strategy_v1`) is still unremediated, so a demotion does not stop trading.
