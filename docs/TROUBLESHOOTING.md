@@ -3806,3 +3806,32 @@ Nothing by hand in the normal case: answer the card under Needs you, or wait for
 
 ### Prevention
 Do not push to `origin/main` (a deploy restarts the runner) while a Desk worker is mid-build unless the work can afford one retry.
+
+## Symptom: `atlas-trader-research` hits `session_timeout` mid close-out (ledger/GOTCHAS/CHANGELOG written, commit+push NEVER happened)
+
+### Diagnostic
+```bash
+# Terminal event is session_timeout and tail of audit shows Edit ops to CHANGELOG/GOTCHAS/LEDGER:
+tail -40 volumes/audit_log/<job>.jsonl | grep -oE '"tool_name": "[^"]+"|session_timeout|terminal_reason'
+ls "volumes/workspaces/<prefix>-atlas" && git -C "volumes/workspaces/<prefix>-atlas" status --short
+```
+Signal: the workspace still exists with `M trader/evaluation/LEDGER.md`, `M CHANGELOG.md`, `M integrations/ai-server/skills/atlas-trader-research/GOTCHAS.md`, and untracked `trader/research/T-####/` + `trader/tests/research/test_t####*.py` — writes landed, the final `git commit && git push` did not.
+
+### Root cause (diagnosed 2026-12-09, job `d9bd0a79`)
+`session_timeout_seconds: 3600` is tight for a cycle with a compounded verdict (adversarial `VOID` **and** code-review `CHANGES REQUESTED`): the stage reconciliation + documentarian close-out together consumed ~15 min on top of a 45-min research run. Recent completed runs cluster at 33–57 min; this one hit 60:05. The skill's own 45-min escape hatch is sized for one unhappy-path verdict, not two. Everything the agent WROTE was correct and valuable — only the commit was lost.
+
+### Fix (not auto-applied — workspace salvage is a human call)
+Workspaces are preserved after terminal failures (per the volumes guard). Salvage path, ONLY if the owner confirms the content is wanted:
+```bash
+cd "/Users/alfredbot.ai.butler/Library/Application Support/ai-server/volumes/workspaces/d9bd0a79-atlas"
+git -C . log --oneline -1                        # confirm base sha still matches dev repo HEAD
+git -C . diff --stat                              # eyeball the four modified files
+# Then in the DEV repo (single-writer topology forbids commits in the workspace clone):
+cd ~/Documents/repos/atlas && git fetch origin && git merge --ff-only origin/master
+# Copy the four modified files over, review, commit + push from the dev repo.
+```
+Do NOT just `git commit` inside the workspace clone and let the next job's sync do the push — that is the pattern the atlas dev-repo CLAUDE.md incident 2026-07-09 explicitly forbids (runtime commits block all future ff-only deploys).
+
+### Prevention (durable path)
+- If 1-in-10 close-out-timeouts is tolerable, do nothing — the weekly cadence self-heals.
+- If not: either tighten the skill's escape-hatch clock from `45 min` to `40 min` (skill text change, very-low risk), or bump `scripts/seed-schedules.sh` payload for `atlas-trader-research` from `session_timeout_seconds:3600` to `4500` (still under the `SESSION_TIMEOUT_CAP_SECONDS=5400` ceiling in `src/runner/session.py`). Either is a skill/infra patch, not a server-code change. Do **not** keep bumping the timeout above the cap; the real durable answer, if this becomes chronic, is the per-stage child-job split already prescribed for `atlas-momo-research` above.
