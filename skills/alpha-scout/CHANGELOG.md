@@ -1,3 +1,60 @@
+## 2026-12-13 — GOTCHAS: 4 runtime learnings from scout job 6c239b13
+
+**Files created**: none
+**Files changed**: `skills/alpha-scout/GOTCHAS.md` — four entries inserted
+  immediately before the F-08 NAV-source scope entry (same precedent as the
+  2026-10-19 / 2026-10-22 / 2026-11-19 / 2026-11-21 entries):
+  (1) **sibling-ledger offer check is now 2/2/0/0, both pairs false positives**
+  — refines check (4) of the 2026-10-22 "mining sources are ALL provably
+  exhausted" entry. Momentum's two hits are a code defect in
+  `alpha-lab/alphalab/governance.py:14` (momentum's `ENTRY_RE` is `$`-anchored,
+  causing silent ledger entry loss); trader's two are quota/outage accounting
+  that merely counts `alpha-scout` jobs. The CONCLUSION stands — zero mined
+  candidates — but a future run must `Grep -C 6` and confirm a hit is an
+  explicit offer before spending a slot on it.
+  (2) **fence/mining state UNCHANGED since the 2026-11-21 run** — both re-sweep
+  triggers still unfired, so the 2026-10-22 saturation map needs no re-walk.
+  FAMILIES.md byte-unchanged since 2026-09-23 (~81 d, zero `status: proposed`),
+  newest DECISION still [E-0191] (2026-10-22), ~163 governor PROTOCOL-VIOLATION
+  entries since carrying no offered-but-unfiled item. Capacity 25/23/2 vs
+  `max_active_ideas: 4`, INBOX unchecked = 0. Report "2 slots free, fence-bound",
+  never "at capacity".
+  (3) **parked holds are now the longest-standing items in the lab** —
+  [E-0087] A-0011 72.8 d, [E-0118] A-0014 67.5 d, governor logged its
+  32nd/31st consecutive hold in [E-0354]; governor's own "effective working
+  width 0" and "52.0 d with zero `alpha-research` completed" readings now
+  match the scout's escalation. Two further owner items ride along:
+  [E-0184] three TRIAGE rows failing `alphalab.cli audit` (52.2 d, 34+
+  identical re-files), and [E-0354] section 2's root cause (governor duty 1
+  sequences its double-dispatch guard but never names the HOLD check, so two
+  cold seats mis-dispatched A-0011 within 17 h — blast radius nil). Keep
+  escalating all four by id every run.
+  (4) **do NOT add a third prose family proposal** — [E-0272] section 1 holds
+  `F-09 treasury-auction-supply-concession — status: proposed` written
+  verbatim-in-substance, explicitly distinct from [E-0193] section 5d's F-09
+  `accounting-quality / issuance` (EDGAR XBRL) which was power-dead at N = 0.
+  One power-alive, copy-paste-ready family sitting unflipped 23 d; flipping it
+  is the single cheapest owner write that restores non-zero working width.
+**Why**: the alpha-scout session (job 6c239b13-b716-4cfd-bcdf-88db46d69527,
+  2026-12-13 AM schedule) measured these findings under the read-only guard
+  profile (INV-20) and cannot write them itself — the scout's Edit was
+  guard-denied as the 2026-10-22 "scout cannot write its own GOTCHAS" entry
+  predicted; this server-patch is the sanctioned route (same precedent as
+  the 2026-10-19 / 2026-10-22 / 2026-11-19 / 2026-11-21 CHANGELOG entries).
+  Payload explicitly forbids code changes.
+**Side effects**: None — documentation-only change. No code, no other skill,
+  no atlas file, no FAMILIES.md, no LESSONS.md, no budget.yaml touched. The
+  notify/scheduler gate at `src/notify/outbox.py:113` is unchanged; the four
+  owner-items highlighted by entry (3) (A-0011, A-0014, [E-0184], [E-0354]
+  section 2) remain owner-decisions and are not addressed here.
+**Gotchas discovered**: entry (1) is the second time check (4) of the
+  2026-10-22 "mining sources are ALL provably exhausted" instruction needed
+  sharpening with run-measured data — both times the conclusion survived but
+  the instruction's wording ("Grep returns no matches") was too brittle. The
+  false-positive mechanisms (a repo bug in a sibling vertical, quota/outage
+  accounting) are the kind of drift the two-line grep cannot see without `-C`
+  context.
+
 ## 2026-11-21 — GOTCHAS: 4 runtime learnings from scout job 109652b9
 
 **Files created**: none
