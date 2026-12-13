@@ -113,6 +113,11 @@ upsert 'atlas-trader-evaluate'   '0 15 * * 0'  'atlas-trader-evaluate'   'atlas-
 # reads the fresh scorecard. Both workspace-isolated (project_slug atlas);
 # the CIO pushes its ledger commit from the workspace like atlas-build.
 upsert 'atlas-firm-rollup' '15 19 * * 1-5' 'atlas-firm-rollup' 'atlas-firm-rollup: daily firm-vertical deterministic run -> firm.cli rollup+check+liveness in workspace clone, verify firm.* rows, breach-first risk-officer report; advisory only, writes only schema firm (skills/atlas-firm-rollup)' '{"project_slug":"atlas"}'
+# atlas-stock-decisions (2026-12-13, owner request): weekday pre-open digest of
+# the atlas decision board (0064). Reads only; the board itself is written by
+# atlas's own market-layers cron at 01:30 UTC. 12:30 sits after the 12:00
+# daily brief. Workspace clone -> MUST carry the project_slug payload.
+upsert 'atlas-stock-decisions' '30 12 * * 1-5' 'atlas-stock-decisions' 'atlas-stock-decisions: weekday pre-open digest of the atlas decision board -> read-only decision-board JSON in workspace clone, stance changes + flagged holdings + buy candidates; decision support only, no order path (skills/atlas-stock-decisions)' '{"project_slug":"atlas"}'
 upsert 'atlas-cio'         '0 16 * * 1'    'atlas-cio'         'atlas-cio: weekly investment committee -> read firm spine + all governor grades, ONE attention-allocation memo as F-#### ledger entry + firm.decisions row, owner DM digest; frozen evaluator, advisory ceiling (skills/atlas-cio)' '{"project_slug":"atlas"}'
 
 # Advisors vertical (YouTuber persona shadow scoreboard, spec 2026-08-30):
