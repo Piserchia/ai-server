@@ -333,6 +333,62 @@
   proposal; when two already sit unactioned, a third is padding. Cite the two
   standing proposals by ledger id and spend the summary on the parked holds
   instead.
+- 2026-12-13 the sibling-ledger offer check is now 2/2/0/0, NOT 0/0/0/0, and both
+  hits are FALSE POSITIVES (refines check (4) of the 2026-10-22 "mining sources
+  are ALL provably exhausted" entry, whose instruction was "Grep for
+  `alpha-lab|scout` returns no matches in all four"). Measured this run:
+  momentum **2**, trader **2**, swing **0**, value **0**. Neither pair is an
+  offer: momentum's two are a code defect (`alpha-lab/alphalab/governance.py:14`
+  carries momentum's `ENTRY_RE` but `$`-anchored, converting mis-capture into
+  silent ledger entry loss - a repo bug filed as a successor card, not a
+  hypothesis), and trader's two are quota/outage accounting that merely counts
+  `alpha-scout` jobs (14 starts before the 2026-10-12 seven-day pause; 9
+  `auth_expired` failures in the 11-23 credential lapse). So the check's
+  CONCLUSION stands - zero mined candidates from the four verticals - but a
+  future run must not read a non-zero count as a new vein. Grep `-C 6` and
+  confirm the match is an explicit offer before spending a slot on it.
+- 2026-12-13 the fence/mining state is UNCHANGED since the 2026-11-21 run and the
+  two re-sweep triggers are both still unfired, so the 2026-10-22 saturation map
+  needs no re-walk: FAMILIES.md F-01..F-08 all `status: open` with **zero**
+  `status: proposed` (byte-unchanged since 2026-09-23, now ~81 d), and the newest
+  DECISION is still **[E-0191]** (2026-10-22) - every one of the ~163 ledger
+  entries since ([E-0192]..[E-0354]) is a governor PROTOCOL-VIOLATION self-report
+  carrying no offered-but-unfiled item. Capacity measured 25 ideas / 23 `verdict`
+  / **2 non-terminal** vs `max_active_ideas: 4`, INBOX `^- \[ \]` = **0** (28 of
+  28 checked), one lifetime refinement (A-0008, parent A-0004, depth 1). Report
+  "2 slots free, fence-bound", never "at capacity" (2026-11-21 entry's rule).
+- 2026-12-13 the parked holds are now the LONGEST-STANDING items in the lab and
+  the governor has independently converged on the scout's own escalation:
+  [E-0087] A-0011 **72.8 d** (`cycles_used` 1/6) and [E-0118] A-0014 **67.5 d**
+  (0/6), both `stage: backtesting`, both parked behind an undischarged
+  owner-only DECISION-REQUEST no stage job may discharge - the governor logged
+  its **32nd/31st consecutive hold** on them in [E-0354]. With both occupied
+  slots owner-parked and the other two unfillable (fence), the governor's
+  "effective working width **0**" and "**52.0 d with zero `alpha-research`
+  completed**" (newest completed row still `b26c4921`, A-0020, 2026-10-22) are
+  the true state. Two further owner items ride along: [E-0184] three `TRIAGE`
+  rows failing `alphalab.cli audit` (**52.2 d**, 34+ identical re-files), and
+  [E-0354] section 2's root cause - governor duty 1 sequences its double-dispatch
+  guard but never names the HOLD check, so two cold seats mis-dispatched A-0011
+  within 17 h (`e4e4a7ac`, `d214ae25`, the latter retracted in-seat after 27 s,
+  blast radius nil). Keep escalating all four by id every run.
+- 2026-12-13 do NOT add a third prose family proposal (vindicates and sharpens
+  the 2026-11-21 "two prose family proposals already stand unflipped" entry with
+  the read text): [E-0272] section 1 holds **`F-09
+  treasury-auction-supply-concession - status: proposed`**, written
+  verbatim-in-substance into the ledger precisely so it would "survive the
+  `result` blob it was born in" and make the owner's action "a copy-paste rather
+  than a re-derivation" - dealers must bid at scheduled auctions and pre-hedge
+  duration, the loser is the bidding obligation, and [E-0272] argues it escapes
+  the 0-for-5 flow-calendar common cause ([A-0012](a), "the bar that holds the
+  flow is not the bar the free panel prices") because supply is announced weeks
+  ahead and absorbed over MULTIPLE DAYS, so a free daily panel can see it. It is
+  explicitly distinct from [E-0193] section 5d's F-09 `accounting-quality /
+  issuance` (EDGAR XBRL), which was **power-dead at N = 0**. That is one
+  power-alive, copy-paste-ready family sitting unflipped **23 d** because INV-20
+  makes the scout read-only and the self-sealing loop [E-0211] diagnosed means no
+  writer it may dispatch can land it. Flipping it is the single cheapest owner
+  write that restores non-zero working width.
 - 2026-10-04 F-08 NAV-source scope: family F-08
   (etf-primary-market-frictions) requires that every candidate names the
   *exact free NAV source* in the idea_text, or triage blocks the card as
