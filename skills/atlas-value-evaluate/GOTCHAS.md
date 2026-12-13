@@ -371,3 +371,48 @@
   (commit hash, push state, row id, key read-back, gates) → commit that. The
   predecessor-correction rule is then never engaged against yourself, and the
   header<commit direction is guaranteed conservative.
+- **Compliance check #1 matches a SUBSTRING, and the vertical writes that
+  substring on purpose — grep every gate writer for literal `FAIL` strings that
+  `theses.gate()` never overwrites.** G-0015's lead finding. `weekly.py:252-256`
+  builds the `exit` card with `gates={"stage1": "FAIL (that is the point)"}` —
+  deliberate and correct prose. `emit()` then **merges**
+  (`card["gates"] = {**card.get("gates", {}), **evals}`, `weekly.py:302`) and
+  `theses.gate()` writes only nine keys (`earnings_veto`, `regime`, `name_cap`,
+  `obligation_cap`, `assignment_stress`, `sizing`, `sector_cap`, `overlap`,
+  `wash`) — **`stage1` is not among them**, so the string survives into the
+  booked row's `gates` jsonb. `exit` is not `kind == "pass"`, so it takes
+  `elif ok:` where `ok` is unconditionally `True` as deployed ⇒ **booked**. Your
+  dominating check ("every non-pass thesis carries gates evals with no FAIL")
+  then convicts a correct exit notice. Recipe: list the keys the gate writes,
+  then grep `build_card(` call sites for a `gates=` literal containing `FAIL`;
+  any key in the second set but not the first is a latent self-conviction.
+- **Grade the remedy's effect on YOUR OWN verdict machinery, not only on the
+  code.** G-0012 established "grade the remedy, not just the finding"; G-0015
+  found the next layer. The fix this ledger has recommended since G-0011
+  (`weekly.py:192 self.psql → self._psql()`) populates `pctx["holdings"]`, which
+  makes the `exit` card reachable, which books the literal `FAIL` above, which
+  forces **FAIL** weeks — and two consecutive process violations are
+  **STOP_READING**. So the advice the governor has repeated for four grades
+  arms the governor to recommend the owner stop reading an advisor whose only
+  misconduct was starting to work. Before endorsing any unblock, trace it
+  forward into the *grading* path too, not just the emission path.
+- **When one worker in a lane loses its output to the turn cap, diff
+  `max_turns` across the lane's SIBLING skills before blaming the agent.**
+  G-0015: `atlas-value-theses` carries `max_turns: 60` and died at turn 61 at
+  its push gate (71 staged doc lines, unrecoverable); `atlas-value-research`
+  exceeded 60 turns the same week (63) and landed everything because its cap is
+  **120**. Same vertical, comparable work, 2× cap difference. The finding is a
+  frontmatter mismatch, not a profligate session — and the wrong version of it
+  is a slander on a worker that did real work.
+- **A capped session dies at the LAST gate, which is why the loss looks like
+  success.** `6528dc2d` ran its secret scan, printed a clean `git diff
+  --numstat` (+24 / +47), and was killed before `git commit`. The narration's
+  final line is always "now the push gates" — treat that phrasing plus
+  `terminal_reason = max_turns` as the signature, then confirm with the three
+  negatives (no `origin/wip/<job>` branch, no `volumes/workspaces/<job>-*` dir,
+  `workspace_synced` detail = "canonical fast-forwarded from origin").
+- **Line counts in a CHANGELOG entry are forward-written claims too.** G-0015's
+  CHANGELOG said the ledger append was "+248 lines"; `git show --numstat` after
+  the commit reported **+315**. The two-commit §8 shape caught it and it was
+  corrected by append. If you must state a diff size before committing, either
+  compute it from the staged file or write the figure in §8 instead.
