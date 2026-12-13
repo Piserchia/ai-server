@@ -66,7 +66,8 @@ def test_firm_rollup_reads_status_instead_of_hand_rolled_psql():
 
 
 STAGED = ["atlas-firm-rollup", "atlas-advisors-ingest", "atlas-quant-validate",
-          "atlas-quant-governor", "atlas-value-research", "atlas-build"]
+          "atlas-quant-governor", "atlas-value-research", "atlas-build",
+          "atlas-stock-decisions"]
 
 
 @pytest.mark.parametrize("name", STAGED)
@@ -195,3 +196,14 @@ def test_alpha_governor_commits_the_ledger_before_housekeeping():
     _ordered(flat, "git add alpha-lab/evaluation/LEDGER.md", "git push origin master && git log",
              "Housekeeping (the `research/GOTCHAS.md` lesson, the `CHANGELOG.md` line) is a SECOND commit")
     assert "no `cron`, no `enabled`" in flat, "name the real schedules columns so the run stops `\\d`-ing"
+
+
+def test_stock_decisions_is_read_only_digest():
+    """atlas-stock-decisions (2026-12-13) reads the decision board and writes a
+    digest. It must never persist the board (the atlas cron is the single
+    writer), commit, or describe an order path."""
+    fm, body = _split("atlas-stock-decisions")
+    assert fm.get("isolation") == "workspace"
+    assert "decision-board --json" in body
+    assert "Never `--save`, never commit, never push." in body
+    assert "never hand-roll psql" in body

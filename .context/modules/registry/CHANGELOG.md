@@ -2,6 +2,17 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-13 — `atlas-stock-decisions`: weekday pre-open digest of the atlas decision board (owner request)
+
+**Agent task**: owner asked for technical and sentiment analysis on every stock he owns and watches, to support buy/sell decisions. The scoring lives in atlas (`dashboard/atlas_dash/sentiment.py` + `decisions.py`, migration 0064, `/decisions` page, nightly in market-layers); this skill is the phone-facing read.
+**Files changed**:
+- `skills/atlas-stock-decisions/SKILL.md` (new) — workspace-isolated worker: bootstrap the dashboard venv, `atlas-dash doctor`, read-only `atlas-dash decision-board --json`, ≤200-word digest (stance changes, flagged holdings, buy candidates, headlines, data caveats). Never `--save`, commits, pushes or suggests orders. Byte-identical to atlas `integrations/ai-server/skills/atlas-stock-decisions/`.
+- `.context/SKILLS_REGISTRY.md`, `.context/org/divisions/atlas/CHARTER.md` — one row each.
+- `scripts/seed-schedules.sh` — `atlas-stock-decisions` weekdays 12:30 UTC with `{"project_slug":"atlas"}`.
+- `tests/test_atlas_skills.py` — added to `STAGED` (staging-copy identity) + a pin that the body stays read-only.
+**Why**: the board is deterministic and already on the web page; the owner reads Telegram before the open, so the digest goes where the daily brief goes, 30 minutes after it.
+**Depends on**: the atlas PR (migration 0064) being merged and redeployed (`/task redeploy atlas`); before that the CLI reports a missing table and the skill says so in one line.
+
 ## 2026-12-04 — `props-quant-review`: no runner marker line after the verdict; all three drill markers
 
 **Agent task**: sportsbetting promotion-path final-review fix wave (I3 and minor 4; the controller's Task 7 drill-marker ruling of 2026-12-04 21:12).
