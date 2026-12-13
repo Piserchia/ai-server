@@ -204,3 +204,40 @@
 
 **Gotchas discovered**: The nine above, in GOTCHAS.md and mirrored to the atlas
   copy in commit af584a1.
+
+## 2026-12-13 — T-0063 grade: seven new gotchas, headlined by an early return suppressing the SIGNAL (not just the measurement)
+
+**Context**: Weekly governor pass for 2026-12-07 → 12-11 (job 5613d5f9), the
+  seventh consecutive FAIL and the first week where the delay cost of the
+  suppressed gate could be priced against the tape: **123.5 bp** (17:31Z) /
+  **174.2 bp** (close).
+
+**Gotchas discovered** (7, appended to GOTCHAS.md and mirrored to the atlas copy
+  `integrations/ai-server/skills/atlas-trader-evaluate/GOTCHAS.md` in the same
+  commit):
+  1. `feed=iex` or 403 on `/v2/stocks/bars` — the evidence script dies before the
+     grade starts; plus the `order by equity desc` NULL-sorts-first psql trap.
+  2. An early return suppresses the SIGNAL, not just the measurement — therefore
+     reproduce the gate on EVERY session of the window from the tape, not only on
+     the sessions whose `runs.details` recorded a flip. This is the method change
+     that produced F47 and it is the one a successor governor most needs.
+  3. A false-positive breaker is strictly worse than a missing one; audit a halt's
+     arithmetic before grading its effect, and never read a trip count as
+     information (2 of 3 lifetime trips were wrong).
+  4. "Stale" and "absent" are different failures — check the empty case before
+     reporting an age (`rl[-1]` on an empty list is the bug that hides it).
+  5. A timeout is not a retry — read what the escalation actually SPAWNED.
+  6. Two limits can be individually sound and jointly impossible; multiply the
+     notional cap's chunk count against the per-run order budget closed-form.
+  7. Compute the static-weight expectation BEFORE crediting a signal with a
+     benchmark beat — this week's residual was **+0.00 bp**, so the entire +59.50
+     bp beat of SPY was the cash sleeve, and the book still lagged BIL by 242 bp.
+
+**Side effects**: None to the skill body (frozen-evaluator boundary held). Outside
+  the skill: one ledger entry (T-0063 GRADE, LEDGER.md:12721) and an append-only
+  `trader.strategy_state.notes` write recording that §4 rule 3 **fired with the
+  remedy exhausted** — `strategy_v1` is already at the lowest stage, so no stage
+  write was possible and none was made; `gate_state` deliberately untouched
+  (PROTOCOL §5). No config, kernel, limit or executor change; nothing deployed.
+  Lessons still unfileable for the 16th week (`trader_*` experts absent from the
+  dashboard roster) — re-upped as P17.

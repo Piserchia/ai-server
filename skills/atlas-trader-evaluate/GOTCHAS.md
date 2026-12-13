@@ -642,3 +642,57 @@ rewrite old entries.
   than folding it into the GRADE entry — and state the mechanical effect honestly:
   NONE, because T-0054's F35 (stage is write-through only; the executor hardcodes
   `strategy_v1`) is still unremediated, so a demotion does not stop trading.
+- 2026-12-13: `feed=iex` or 403. `GET data.alpaca.markets/v2/stocks/bars` without
+  an explicit `feed` defaults to SIP and the free tier refuses it
+  (`HTTP Error 403`). `trader/alpaca.py:get_daily_bars` passes
+  `{"feed": "iex", "adjustment": "split"}` — copy BOTH into any evidence script,
+  or the benchmark pull dies before the grade starts. Related psql trap from the
+  same session: `order by equity desc limit 1` returns the WRONG high-water
+  because NULL sorts first in Postgres DESC — always `where equity is not null`.
+- 2026-12-13: an early return suppresses the SIGNAL, not just the measurement.
+  T-0063 F47: the gate owed `risk_off` on 2026-12-07 under BOTH conventions
+  (close 721.09, 17:31Z 720.22, lower band 724.8315), but a halt (step 4) on
+  12-07 and `stale_data` (step 5) on 12-08/12-09 returned before step 6, so
+  `strategy_state.gate_state` kept reading `risk_on` until 12-10 and NOTHING
+  recorded that a flip was due. Cost: 105 × (720.22 − 709.07) = **$1,170.75 =
+  123.5 bp** (17:31Z) / 105 × (721.09 − 705.35) = **$1,652.70 = 174.2 bp**
+  (close). Therefore: reproduce the gate on EVERY session of the window from the
+  tape, not only on the sessions whose `runs.details` recorded a flip. A week
+  with three consecutive early returns is a week with an unrecorded signal.
+- 2026-12-13: a FALSE-POSITIVE breaker is strictly worse than a missing one — it
+  fails to measure the risk it names AND blocks the de-risk that would reduce it.
+  T-0063 F48: the 12-10 `daily_loss` halt quoted −3.31%, which is the 12-03 →
+  12-10 FIVE-session move (96822.10 → 93619.25), because `prior_close_equity`
+  reads the last EXISTING `equity_curve` row (F12 widening); the true
+  single-session move was **−1.552%** (`runs.equity`) / −2.329% (close-to-close),
+  both inside the −3.0% limit. It then rejected all 18 rotation intents (F34's
+  second occurrence). AUDIT A HALT'S ARITHMETIC BEFORE GRADING ITS EFFECT, and
+  never read a trip count as information — two of three lifetime trips were wrong.
+- 2026-12-13: "stale" and "absent" are different failures. A late mark can be
+  aged and bounded; a leg with ZERO qualifying round-lot prints before the run
+  instant cannot be marked at all. T-0063 F54: BIL had no round-lot print before
+  the 12-09 run (first qualifying print 81 minutes AFTER it), and F46 means no
+  freshness guard covers the benchmark leg anyway. Check the empty case before
+  reporting an age — `rl[-1]` on an empty list is the bug that hides this.
+- 2026-12-13: a timeout is not a retry. T-0063 F52: the 12-09 research cycle hit
+  exactly 60 min, and the escalation spawned `self-diagnose` — a DIAGNOSIS, not a
+  re-run — so the cycle is permanently lost (`trials.jsonl` silent since
+  2026-10-21). Read what the escalation actually SPAWNED (`jobs.resolved_skill`
+  of the child), not merely that one occurred.
+- 2026-12-13: two limits can be individually sound and jointly impossible. Prove
+  it closed-form: `max_order_notional_pct: 10` forces ~10 chunks per leg, so a
+  two-leg rotation needs ~19–20 intents against `max_orders_per_run: 10`. T-0063
+  F49: 8 SGOV buys rejected "max orders per run reached" (650 sh, $65,357.50)
+  because `risk.py` simulates sells first, leaving the book at 0.75% SPY /
+  30.18% SGOV / **69.07% cash** — a 69.82-point miss vs the 100%-SGOV target.
+  This is the SECOND consecutive week the same pair of caps starved a rotation;
+  multiply the caps out before trusting either.
+- 2026-12-13: compute the static-weight expectation BEFORE crediting a signal
+  with a benchmark beat. T-0063: the book beat SPY by +59.50 bp (−234.13 vs
+  −293.63) in a down week, but at opening weights 80.01% SPY / 10.17% SGOV /
+  9.82% cash the beta-explained return is **−234.13 bp** — residual **+0.00 bp**.
+  The entire "beat" is the cash sleeve; the gate's only genuine contribution was
+  the 12-11 rotation's 2.5 hours out of SPY, 104 × (709.07 − 705.35) = **$386.88
+  = 41.3 bp**. Also state the tautology risk whenever the book equity was
+  rebuilt from the same marks as the benchmark. And the pair still rules: the
+  book lagged BIL by −242.33 bp, so beating SPY is not a pass.
