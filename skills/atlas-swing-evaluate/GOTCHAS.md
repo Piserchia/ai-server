@@ -175,3 +175,40 @@
   were tracked by commit `a89688d` (2026-11-21, a pm-edge Codex-mirror
   commit), not by a human cleanup. Check `git log --since=<prior grade> --
   <paths>` before carrying a housekeeping note forward.
+- G-0009 **REFINES the dirty-tree stop rule — do not forfeit a cycle you could
+  have published.** The real gate is **divergence that requires a rebase**, not
+  "dirty tree" per se. The 2026-11-01 precedent stopped because `git rebase`
+  refuses a dirty tree — true, but a rebase is only *needed* when the branch has
+  diverged. On 2026-12-13 the same cap-stop orphan was present (sibling
+  `atlas-trader-evaluate` job `5613d5f9`, `max_turns`/61 turns, finished T-0063
+  on disk) **and the grade still published**, because `git fetch origin` showed
+  `origin/master..HEAD` = 0 **and** `HEAD..origin/master` = 0. Procedure when
+  you find a sibling's orphan: (1) diagnose authorship (job `terminal_reason` +
+  `num_turns` vs file mtimes to the minute); (2) `git fetch` and check BOTH
+  directions; (3) if level → `git add <your one path>` (never `-A`), commit,
+  re-check level, push; (4) if diverged → STOP, because the rebase is genuinely
+  blocked. Verify afterwards that `git status --porcelain` still shows the
+  sibling's files unchanged — leaving the orphan intact is the point, and the
+  unpublished sibling grade is itself an owner-attention item to report.
+- G-0009: **each atlas sub-project has its OWN `.venv`** (`swing/.venv`,
+  `trader/.venv`, `tradingcore/.venv`, … 12 of them) and the ROOT `~/Documents/
+  repos/atlas/.venv` is NOT the one for swing. Running `python3 -m pytest` from
+  `swing/` fails collection with `ModuleNotFoundError: No module named
+  'tradingcore'`, and the root venv fails with `No module named 'yaml'` — two
+  different false "harness regression" findings, from a harness that is fine.
+  The correct invocation is `cd swing && ./.venv/bin/python -m pytest -q`
+  (139 passed in 0.74s). Resolve an unexpected harness break against the
+  interpreter BEFORE filing it; a governor that cries regression burns its own
+  credibility on the findings that matter.
+- G-0009: `credential_canary` **only emits on failure**, so **zero notices in a
+  window is the HEALTHY reading**, not a dead canary — the inverse of how you
+  read `schedule_deferred`. Lifetime is 4 rows, all 2026-11-23..26. Cross-check
+  it against the `jobs` count of `terminal_reason='auth_expired'` for the window
+  (0 = agree) rather than treating the silence as unproven either way.
+- G-0009: when grading a window that follows a bad one, **re-measure the prior
+  grade's P0 in CODE, not in the ledger.** DR-0017 was filed 2026-12-06; seven
+  days later `src/runner/schedule_adherence.py:23` still read
+  `_TERMINAL = {"completed","failed","cancelled"}` and
+  `git log -1 -- <that file>` still pointed at `6a1ece8` (2026-10-21), i.e.
+  *before* the finding existed. A data-repair commit is routinely mistaken for a
+  control fix — `git log` on the detector file is the one-command discriminator.
