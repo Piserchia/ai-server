@@ -889,3 +889,84 @@ hit = next((s for s in STAT if re.match(r"\*{0,2}"+re.escape(s)+r"\b", cell)), N
 Then the rule that should have existed from the start: **never publish a coverage delta from a parser
 that has not reproduced at least two prior runs' published numbers.** This one was validated at
 `0cfe0bb` → 61/97 and `339202f` → 61/98, `UNMATCHED: 0` on both, before 61/99 was reported.
+
+---
+
+## 2026-12-14 (twentieth run) — four lessons, two of them corrections to this file
+
+### 1. Check the SLO against the CADENCE before calling a feed dead — `error_count 0` is the tell
+
+`feed_status.stale_after` is **per-feed**, and `register_feed_slos()` in
+`dashboard/atlas_dash/feeds.py` only registers the feeds listed in its `FEED_SLOS` dict. Everything
+else silently inherits the **0025 default of 24 h**. So a feed whose *cadence is longer than its
+budget* reads **STALE permanently, by construction, with `error_count` 0 the entire time**.
+
+`edgar:financials` is the worked example and it cost two runs and one builder slot:
+
+| reading | value | what it means |
+|---|---|---|
+| `last_success` | 2026-12-12 20:00 EST | its Sunday 01:00 UTC weekly cron fired **on time** |
+| `error_count` | **0** | nothing is failing |
+| cron | weekly (`scheduler.py:226-235`) | deliberate — EDGAR filings move on quarters |
+| `FEED_SLOS` key | **absent** | 24 h budget vs 168 h cadence → STALE ~86% of every week |
+
+12-03 called it "has died twice". 12-07 called it "recovered from its 12-day death". Neither checked
+the budget. **The controls prove the mechanism**: `cftc:cot` and `eia:petroleum` are also weekly, are
+registered at **200 h**, and both read FRESH at 9.8 h.
+
+Procedure for every STALE row, before writing a word about it:
+
+```sql
+SELECT source, stale_after, error_count,
+       extract(epoch FROM now()-last_success)/3600 AS hours_stale
+FROM feed_status WHERE source = '<feed>';
+```
+
+then `grep -n "'<feed>'" dashboard/atlas_dash/feeds.py` and compare `stale_after` to the feed's cron
+in `scheduler.py`. **`error_count 0` + stale ⇒ suspect the budget. Non-zero `error_count` ⇒ suspect
+the source.** "N of 22 FRESH" is not a usable score on its own; this run's three STALE rows were three
+entirely different findings (budget misconfig `error_count` 0 / dead free source `error_count` 12 /
+dead feed in a blocked sector `error_count` 138).
+
+### 2. Duplicate-check filed gaps against the WHOLE ladder, not just `filed`
+
+The rule "duplicate → reject" is useless if the duplicate check only runs against the tier you are
+draining. Prior runs compared each week's filings against `filed` only, so every week they triaged a
+**fresh copy of a defect already sitting at `triaged`**. Result: the `triaged` tier reached **185 rows,
+113 of them older than 60 days**, oldest 2026-08-03 — a 3.5-year queue at ~1 spec/scout-run, in which
+the duplicate mass makes the top indistinguishable from the bottom.
+
+Dump the ladder **first**, before writing any triage rule:
+
+```sql
+SELECT id, status, sector, created_at::date, title
+FROM data_gaps WHERE status NOT IN ('filed','rejected') ORDER BY status, created_at;
+```
+
+Read it, then triage only what the ladder does not already carry, and **name the duplicated row id in
+every rejection reason** (`'dup of a4d755bd (specced: stocks insider activity)'`). This run triaged
+**1 of 337**. A low triage count is not a lazy run — deepening a queue the next stage cannot drain is
+the lazy run.
+
+### 3. When production is known to be stale, EVERY negative production probe is confounded
+
+The 12-07 entry raised Navigability to 5.0 on the finding that "there is no `web/app/swing` and no
+`web/app/value` — those were never routes". They exist and they now serve 200. They were **real routes
+404ing because the runtime clone was 364 commits behind the repo that defined them.**
+
+Checking the dev clone for a file is not a refutation of a production 404 — it is the opposite of one.
+Before scoring any production symptom while the clone distance is non-trivial, establish the distance
+first (`git -C "$HOME/Library/Application Support/ai-server/projects/atlas" rev-list --left-right
+--count origin/master...HEAD`) and treat every negative probe as unmeasured, not as disproved.
+
+### 4. "The gate caught it and the commit landed anyway" means the fix is not a test
+
+C-2 (coverage-matrix rows minting glossary slugs with no seed migration) reached **occurrence N=6**
+when scout commit `f64bf36b` reddened the gate for two days. Three prior entries hoped that writing
+the rule more clearly in a GOTCHAS file would make it bind. It did not, and the diagnosis was wrong
+anyway: `test_gate_catches_an_undefined_matrix_term` **already exists and already fired** — the agent
+pushed over a red gate. When grading a recurring defect, always separate *detection* from
+*prevention*: if the detector fired and the commit landed, the missing artifact is a check that runs
+**before the commit lands** (pre-commit hook), and the backlog line must say so or the builder ships
+a second redundant test. A detector that fires and does not stop the push is not verification, and
+should be scored as such.
