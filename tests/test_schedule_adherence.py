@@ -225,6 +225,14 @@ class TestFailureStreakKeysOffTerminalReason:
         assert "3 recorded completed" in streaks[0]["detail"]
         assert "error" in streaks[0]["detail"]
 
+    def test_all_failed_streak_keeps_the_plain_detail(self):
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("failed", "timeout"), ("failed", "error"),
+                          ("failed", "auth_expired"))
+        rep = adherence_report([s], jobs, NOW)
+        [f] = [f for f in rep["findings"] if f["kind"] == "FAILURE_STREAK"]
+        assert f["detail"] == "3 consecutive failures"
+
     def test_completed_max_turns_counts_as_failure(self):
         s = _sched(cron="0 16 * * *")
         jobs = self._jobs(s["id"], ("completed", "max_turns"), ("failed", "timeout"),
