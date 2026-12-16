@@ -2,6 +2,14 @@
 
 <!-- Newest entries at top. Every session that modifies this module appends here. -->
 
+## 2026-12-16 — schedule-monitor's FAILURE_STREAK counts `completed` runs whose terminal_reason is not `ok`
+
+**Agent task**: owner request — key the schedule-monitor off terminal_reason (follow-up (2) of the 2026-11 login-lapse outage).
+**Files changed**: `src/runner/schedule_adherence.py` (pure `is_failed_run(job)`; the streak fold uses it; `_streak_detail` names how many streak rows the jobs table shows as completed and with which reason; `_collect` selects `terminal_reason`), `tests/test_schedule_adherence.py` (6 tests).
+**Why**: the streak counted `status == "failed"` only. During the 11-23 → 11-30 login lapse every scheduled job was first recorded `completed` + `terminal_reason=error` (those 104 rows were flipped to `failed`/`auth_expired` on 12-02; 28 older `completed` + `error` rows from 10-26 and 11-17 remain), so the monitor reported "OK 44 schedules" all week; `completed` + `max_turns` (the max_turns loss class) is invisible the same way. Rule: `failed` → failure; `cancelled` → ends the streak (unchanged); `completed` → failure when terminal_reason is set and not `ok`; NULL reason (pre-007 rows) trusts status.
+**Side effects**: first dry run on the live DB (12-16) adds one finding — `atlas-evaluate`: 4 consecutive failures (2 recorded completed, max_turns; the other 2 are the auth_expired lapse rows). No other schedule changes. The finding text is the only output change; `schedule-monitor.sh` and the telemetry JSON shape are untouched (`liveness.py` reads statuses, and `failing` already existed).
+**Gotchas discovered**: none new. `schedule_rollup` in `src/gateway/web.py` still grades by status — out of scope here.
+
 ## 2026-12-04 — no `_writeback` session after a Project Desk job; every workspace job records where its clone started
 
 **Agent task**: Project Desk phase 2 — two findings from the first real work order on production (Props, 14:03–14:23 EST).

@@ -195,3 +195,75 @@ class TestDeferred:
         at, missing = latest_deferral(events)
         assert at == datetime(2026, 9, 2, 9, 0, tzinfo=timezone.utc)
         assert missing == ["B", "C"]
+
+
+class TestFailureStreakKeysOffTerminalReason:
+    """A job recorded `completed` whose terminal_reason is not `ok` did not
+    succeed: the 2026-11 login lapse (`completed` + `error`, a week of every
+    schedule) and the max_turns loss class (`completed` + `max_turns`) both
+    read green to a status-only streak. NULL terminal_reason (rows older
+    than migration 007) falls back to status."""
+
+    def _jobs(self, sid, *pairs):
+        out = []
+        for i, (status, reason) in enumerate(pairs):
+            j = _job(sid, status, 2 + 24 * i)
+            j["terminal_reason"] = reason
+            out.append(j)
+        return out
+
+    def test_completed_with_error_reason_counts_as_failure(self):
+        # The login-lapse shape: every run "completed", terminal_reason=error.
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("completed", "error"), ("completed", "error"),
+                          ("completed", "error"), ("completed", "ok"))
+        rep = adherence_report([s], jobs, NOW)
+        streaks = [f for f in rep["findings"] if f["kind"] == "FAILURE_STREAK"]
+        assert len(streaks) == 1
+        assert rep["schedules"][0]["status"] == "failing"
+        # The detail says the rows LOOK green, and why.
+        assert "3 recorded completed" in streaks[0]["detail"]
+        assert "error" in streaks[0]["detail"]
+
+    def test_all_failed_streak_keeps_the_plain_detail(self):
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("failed", "timeout"), ("failed", "error"),
+                          ("failed", "auth_expired"))
+        rep = adherence_report([s], jobs, NOW)
+        [f] = [f for f in rep["findings"] if f["kind"] == "FAILURE_STREAK"]
+        assert f["detail"] == "3 consecutive failures"
+
+    def test_completed_max_turns_counts_as_failure(self):
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("completed", "max_turns"), ("failed", "timeout"),
+                          ("completed", "max_turns"))
+        rep = adherence_report([s], jobs, NOW)
+        assert any(f["kind"] == "FAILURE_STREAK" for f in rep["findings"])
+
+    def test_completed_ok_ends_streak(self):
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("completed", "error"), ("completed", "error"),
+                          ("completed", "ok"), ("completed", "error"))
+        rep = adherence_report([s], jobs, NOW)
+        assert all(f["kind"] != "FAILURE_STREAK" for f in rep["findings"])
+
+    def test_null_reason_falls_back_to_status(self):
+        # Pre-007 rows carry no terminal_reason: completed is a success.
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("failed", None), ("failed", None),
+                          ("completed", None), ("failed", None))
+        rep = adherence_report([s], jobs, NOW)
+        assert all(f["kind"] != "FAILURE_STREAK" for f in rep["findings"])
+
+    def test_cancelled_still_ends_streak_whatever_its_reason(self):
+        s = _sched(cron="0 16 * * *")
+        jobs = self._jobs(s["id"], ("completed", "error"), ("completed", "error"),
+                          ("cancelled", "error"), ("completed", "error"))
+        rep = adherence_report([s], jobs, NOW)
+        assert all(f["kind"] != "FAILURE_STREAK" for f in rep["findings"])
+
+    def test_collector_selects_terminal_reason(self):
+        # The pure fold can only see what _collect hands it.
+        import inspect
+        from src.runner import schedule_adherence
+        assert '"terminal_reason"' in inspect.getsource(schedule_adherence._collect)

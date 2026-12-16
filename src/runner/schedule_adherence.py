@@ -22,6 +22,9 @@ from croniter import croniter
 #: Terminal statuses — same set schedule_rollup uses.
 _TERMINAL = {"completed", "failed", "cancelled"}
 
+#: The one terminal_reason that means a run finished cleanly.
+_OK_REASON = "ok"
+
 #: Jobs may be stamped up to this many seconds before their cron slot
 #: (clock skew safety); the scheduler itself fires <=30s after.
 _SLOT_SLACK_S = 120
@@ -44,7 +47,9 @@ def adherence_report(
     after grace), NEVER_RAN (slots expected since creation, zero jobs ever),
     STUCK (non-terminal job older than stuck_hours), FAILURE_STREAK
     (>= streak_threshold consecutive terminal failures; cancelled ends a
-    streak — operator action, not reliability signal), DEFERRED (D1: the
+    streak — operator action, not reliability signal; a failure is judged
+    by ``is_failed_run``, so a ``completed`` row with a non-ok
+    terminal_reason counts), DEFERRED (D1: the
     scheduler skipped the latest slot on a provisioning_gap — the schedule
     dict carries ``last_deferred_at`` / ``deferred_missing`` from its audit
     stream; status ``deferred`` sorts with ``paused`` and is never DARK).
@@ -84,17 +89,17 @@ def adherence_report(
         status = "ok"
 
         terminal = [j for j in sjobs if j["status"] in _TERMINAL]
-        streak = 0
+        streak_jobs: list[dict] = []
         for j in terminal:  # newest first
-            if j["status"] == "failed":
-                streak += 1
+            if is_failed_run(j):
+                streak_jobs.append(j)
             else:
                 break
-        if streak >= streak_threshold:
+        if len(streak_jobs) >= streak_threshold:
             status = "failing"
             findings.append({
                 "kind": "FAILURE_STREAK", "schedule": name,
-                "detail": f"{streak} consecutive failures",
+                "detail": _streak_detail(streak_jobs),
             })
 
         stuck = [
@@ -145,6 +150,33 @@ def adherence_report(
     order = {"DARK": 0, "NEVER_RAN": 1, "STUCK": 2, "FAILURE_STREAK": 3, "DEFERRED": 4}
     findings.sort(key=lambda f: (order[f["kind"]], f["schedule"]))
     return {"findings": findings, "schedules": rows}
+
+
+def is_failed_run(job: dict) -> bool:
+    """Pure. Did this TERMINAL job fail? ``failed`` always; ``cancelled``
+    never (operator action, it ends a streak); ``completed`` when its
+    terminal_reason is set and not ``ok`` — the runner records a completed
+    status for sessions that ended on max_turns, and (before 4ce0ae6) for
+    the 2026-11 lapsed-login sessions, whose rows read green to a
+    status-only check. A NULL reason (pre-007 rows) trusts status."""
+    if job["status"] == "failed":
+        return True
+    if job["status"] != "completed":
+        return False
+    reason = job.get("terminal_reason")
+    return reason is not None and reason != _OK_REASON
+
+
+def _streak_detail(streak_jobs: list[dict]) -> str:
+    """'N consecutive failures', plus how many of them the jobs table shows
+    as completed and why — those are the rows nobody else flags."""
+    detail = f"{len(streak_jobs)} consecutive failures"
+    hidden = [j for j in streak_jobs if j["status"] == "completed"]
+    if hidden:
+        reasons = sorted({str(j.get("terminal_reason")) for j in hidden})
+        detail += (f" ({len(hidden)} recorded completed, terminal_reason "
+                   f"{'/'.join(reasons)})")
+    return detail
 
 
 def _row(sch: dict, status: str, last_slot: datetime | None,
@@ -226,6 +258,7 @@ async def _collect(window_days: int = 45) -> tuple[list[dict], list[dict]]:
             })
         jobs = [{
             "schedule_id": str(r.schedule_id), "status": r.status,
+            "terminal_reason": r.terminal_reason,
             "created_at": r.created_at, "started_at": r.started_at,
             "completed_at": r.completed_at,
         } for r in (await s.execute(
