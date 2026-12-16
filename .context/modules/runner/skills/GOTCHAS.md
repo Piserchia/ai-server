@@ -11,6 +11,48 @@
 > This file is seeded empty. Claude sessions working in this module should
 > append here when they learn something reusable (see `.context/PROTOCOL.md`).
 
+## 2026-12-15 — psr() argument order is sr_hat, sr_star, n_obs, skew, kurt_raw — not positional-obvious
+
+The `psr()` (Probabilistic Sharpe Ratio) helper takes arguments in the order `sr_hat, sr_star, n_obs, skew, kurt_raw`. This order is not intuitive from the function signature alone — `skew` and `kurt_raw` are easy to swap, and `sr_star` (the benchmark SR) is the second argument rather than the last. Callers that pass arguments positionally without naming them risk silently computing the wrong ratio. Always use keyword arguments when calling `psr()` to make intent explicit and catch order mistakes at the call site.
+
+_Evidence: job `015dbaac`_
+
+## 2026-12-15 — Governor self-retractions appear as `cancelled` jobs with error_message, not crash records
+
+When the governor decides mid-execution to retract a job (e.g., safety check fails, quota exceeded, or a guard rejects the task), the job record is written with `status=cancelled` and an `error_message` field explaining the retraction — it does not appear as a crash, exception, or failed audit entry. Debugging workflows that only scan for `status=failed` or look for stack traces will silently miss these retractions. When investigating why a job "disappeared" or produced no output, always check for `status=cancelled` with a non-null `error_message` in the audit log alongside the usual failure modes.
+
+_Evidence: job `4d4f73bb`_
+
+## 2026-12-14 — max_turns truncation leaves partial commits — BACKLOG/CHANGELOG silently skipped
+
+When a job exhausts its `max_turns` budget mid-execution, the agent stops immediately without completing any remaining "before you finish" steps (CHANGELOG update, BACKLOG entry, final commit). The job may appear to have succeeded — tool calls completed, files were edited — but housekeeping commits never landed. Downstream jobs or reviewers then see stale CHANGELOG entries or missing BACKLOG items and cannot tell whether the work was intentionally skipped or truncated. Always structure jobs so CHANGELOG/BACKLOG writes happen as early as possible (not deferred to the very end), or add a post-job hook that checks whether a session's last commit message contains the expected housekeeping tokens and flags the job as `incomplete` in the audit log if not.
+
+_Evidence: job `417ab346`_
+
+## 2026-12-13 — Sibling job dying at max_turns leaves dirty tracked files in shared clone
+
+When a sibling job exhausts its max_turns budget inside a shared git clone (e.g., a project workspace), it terminates mid-edit and leaves modified tracked files behind without committing or stashing them. Any subsequent job that runs in the same clone will see those dirty files in `git status`, and operations like `git pull`, `git checkout`, or `git stash` may fail or silently incorporate the half-finished changes. Always check `git status` at job start in a shared clone and hard-reset or stash unexpected dirty files before proceeding; consider adding a pre-job hook that aborts or alerts when untracked modifications are present in a workspace shared across concurrent or sequential jobs.
+
+_Evidence: job `69047729`_
+
+## 2026-12-06 — "risk-free" is forbidden promise language in atlas report evaluator
+
+The atlas report evaluator (and any skill that scores or narrates investment signals) must never use the phrase "risk-free" to describe a trade, entry, or opportunity. The term carries a specific regulatory meaning and is factually incorrect for any equity, options, or crypto position; its presence in a generated report constitutes a promise that cannot be kept and may mislead downstream decision-making. If the classifier or LLM output contains "risk-free", the evaluator should reject or redact the section and log a `forbidden_language` audit event rather than surfacing the text to the user. Use "low-risk", "defined-risk", or quantified drawdown language instead.
+
+_Evidence: job `ab858b4e`_
+
+## 2026-12-06 — Catch-up sweep fires before auth is restored, burning the schedule budget
+
+When the server restarts after a network or auth outage, the scheduler's catch-up sweep immediately re-enqueues all jobs whose `next_run` is in the past — including jobs that were skipped during the outage. If the outage spanned multiple schedule intervals, every missed firing is queued at once, consuming the job-concurrency budget and flooding the queue before authentication (Cloudflare Access tokens, Telegram, external APIs) has had a chance to re-establish. The result: a burst of jobs that all fail on auth errors, burning retries and potentially locking out subsequent legitimate runs for the remainder of the window. Mitigation: the catch-up sweep should run only after a readiness probe confirms auth credentials are live, or should re-enqueue at most one missed run per schedule (not all), letting subsequent ticks fill in naturally.
+
+_Evidence: job `cc9b090b`_
+
+## 2026-12-05 — Bash heredoc `cat >>` appends fail silently in sandboxed shell; use Read+Edit instead
+
+In Claude Code's sandboxed shell environment, `cat >> file` and heredoc-based append commands (`cat >> file <<'EOF' … EOF`) may complete with exit code 0 but write nothing — the file is unchanged and no error surfaces. This silent no-op is a sandbox I/O restriction, not a permissions error. Any session that relies on shell-level file appends to update skills files, changelogs, or config will appear to succeed but leave the target file untouched. Always use the Read tool followed by the Edit tool to append content to existing files; never use shell redirection for file mutation in this environment.
+
+_Evidence: job `ccd92021`_
+
 ## 2026-12-03 — Jobs hitting the turn cap show status=completed with no error, silently losing all work
 
 When the Claude SDK exhausts its `max_turns` budget mid-task, the runner catches the resulting exception and writes the job status as `completed` to the database. However, the job's actual work (code changes, commits, file writes) may never have been pushed or even committed — the agent was cut off before its finishing steps. Downstream consumers (audit log, task summaries, the Telegram notification) all see `completed` and assume success. Always check `TASK_COMPLETE` / `TASK_QUESTION` markers in the job's final message text; absence of either in a `completed` record is a strong signal the job was truncated. Future mitigation: treat max-turns exhaustion as a distinct terminal status (e.g. `truncated`) so callers can distinguish it from genuine completion.
@@ -999,3 +1041,33 @@ _Evidence: job `72fcf440`_
 The `max_alpha_jobs_per_day` / idle-queue cooldown timer is computed relative to the original job's `completed_at` timestamp (stored in the ledger), not the current wall-clock time. This means a session that starts hours after the last job still sees the cooldown as "already elapsed" or "X hours remaining" based on when that prior job finished — not when the current session began. When diagnosing "why is the queue still blocked?", calculate `EXTRACT(EPOCH FROM (now() - completed_at_of_last_job))` against the cooldown threshold, not elapsed time since session start.
 
 _Evidence: job `93a016e9`_
+
+## 2026-12-12 — Governor re-dispatch cancellations are retractions, not crashes
+
+When the atlas (or any) governor cancels a previously dispatched job before re-dispatching a revised one, the cancel appears in the audit log as a `job_cancelled` event and the job's terminal state is set to `cancelled`. This is a deliberate retraction — the governor decided the prior dispatch was superseded — not a session crash or an operator-requested stop. Downstream alerting (self-diagnose triggers, Telegram failure cards, `role_liveness` counters) must distinguish `cancelled` rows with `created_by = 'governor'` or a known re-dispatch pattern from unexpected cancellations. A `job_cancelled` event on a governor-dispatched row is normal lifecycle noise; treat it as a crash signal only if no subsequent dispatch follows within the governor's normal cycle window.
+
+_Evidence: job `c1e21fae`_
+
+## 2026-12-10 — Subagents without Bash compose timestamps instead of reading the clock
+
+Subagents (and any job that lacks a Bash tool or runs in a read-only connector) cannot call `date -u +%F` to get the current date. When a subagent must stamp an entry with today's date and no Bash tool is available, it will fabricate a plausible-looking date from training knowledge — typically the most recent date it has seen in context (e.g. the last CHANGELOG entry). The fabricated date may be days or weeks in the past. Any skill that appends dated entries (GOTCHAS, CHANGELOG, PATTERNS) must either run with a Bash tool available or receive the current date as an explicit parameter in the job payload; never rely on the agent to infer it from context.
+
+_Evidence: job `0782c164`_
+
+## 2026-12-07 — role_liveness credits enqueued jobs, not successful completions
+
+`role_liveness` (or any liveness / heartbeat check that uses the scheduler's job-count signal) increments its counter when a job is **enqueued**, not when it **completes successfully**. A role that is repeatedly re-enqueued (e.g., due to recurring failures, quota holds, or escalation loops) will therefore appear "live" to the health monitor even if zero jobs have produced real output. This masks a class of silent degradation where the schedule fires continuously but the skill never delivers work. When investigating a role that shows as healthy but has no visible side-effects, check `jobs.status` distribution for recent runs — a preponderance of `queued`/`failed`/`escalated` rows with no `completed` rows is the tell. Any liveness signal derived from enqueue-time events must be paired with a completion-rate check to be meaningful.
+
+_Evidence: job `4efc550d`_
+
+## 2026-12-13 — Duty-1 hold check must precede dispatch, not follow double-dispatch guard
+
+The atlas governor's duty-1 loop sequences the double-dispatch guard (checking whether a sibling job was already dispatched in the current window) **before** any hold check for undischarged DECISION-REQUESTs. Because the guard only blocks a second dispatch within the same window, two separate runs (e.g., idle trigger + scheduled cadence both landing on the same calendar day) can each pass the guard and each dispatch onto a chain that is parked behind an owner-only decision — burning two budgeted research jobs. The fix is to grep the ledger for an undischarged DECISION-REQUEST naming the chain's idea-id as the **first** check inside the enqueue branch, before calling `enqueue_job`; a held chain is reported and skipped, never re-dispatched. Without this ordering, only an out-of-band manual read of back-entries prevents the waste — job `d9a010a4` confirmed the pattern by firing two such dispatches across the 12-12 and 12-13 windows before a manual ledger read blocked the third.
+
+_Evidence: job `d9a010a4`_
+
+## 2026-12-05 — Concurrent governor jobs collide on `.context/CHANGELOG.md` during rebase
+
+When two governor-class jobs (e.g. `atlas-govern` and `mm-govern`) run concurrently and both attempt to append to `.context/CHANGELOG.md` as part of their finishing steps, the second job's `git rebase origin/main` will encounter a merge conflict on that file — the first job already committed a new entry, so the second job's local append conflicts. The symptom is a rebase failure with `CONFLICT (content): Merge conflict in .context/CHANGELOG.md` and the second job aborting before its push. Mitigation: serialize CHANGELOG writes by appending with `>>` and committing in a single atomic step before the rebase, or use a retry loop that re-appends after the rebase succeeds; alternatively, schedule governor skills with enough offset that their finishing windows do not overlap.
+
+_Evidence: job `e880b0e6`_
